@@ -285,6 +285,8 @@ FALLBACKCURL
     echo "  FAIL: an unreleased manifest should run the resolved cached fallback"
     exit 1
   fi
+  # run.cmd writes CRLF when creating the shared fallback marker.
+  printf 'v0.0.2\r\n' > "${_PLUGIN_DATA}/bin/lumen-0.0.3-windows-amd64.exe.fallback"
   printf '%s\n' '#!/usr/bin/env bash' 'touch "$CURL_CALLED"' 'exit 22' > "${_FAKE_CURL_DIR}/curl"
   actual=$(PLUGIN_ROOT="${_PLUGIN_ROOT}" PLUGIN_DATA="${_PLUGIN_DATA}" \
     PATH="${_FAKE_CURL_DIR}:${PATH}" CURL_CALLED="${_FAKE_CURL_DIR}/called" \

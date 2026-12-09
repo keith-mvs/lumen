@@ -97,7 +97,11 @@ if [ -z "$BINARY" ]; then
   # Remember the fallback only for this requested release and platform.
   FALLBACK_FILE="${BINARY}.fallback"
   if [ -f "$FALLBACK_FILE" ]; then
-    if read -r CACHED_TAG < "$FALLBACK_FILE" && [[ "$CACHED_TAG" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
+    CACHED_TAG=""
+    if read -r CACHED_TAG < "$FALLBACK_FILE"; then
+      CACHED_TAG="${CACHED_TAG%$'\r'}"
+    fi
+    if [[ "$CACHED_TAG" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
       CACHED_BINARY="${BINARY_ROOT}/bin/lumen-${CACHED_TAG#v}-${OS}-${ARCH}${EXT}"
       if [ -x "$CACHED_BINARY" ]; then
         exec "$CACHED_BINARY" "$@"
