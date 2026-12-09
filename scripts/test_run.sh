@@ -267,6 +267,33 @@ FAKECURL
     exit 1
   fi
   echo "  PASS: real launcher runs bundled Windows executable ahead of cached binary"
+
+  rm "${_PLUGIN_ROOT}/bin/lumen-windows-amd64.exe"
+  printf '{\n  "version": "0.0.3"\n}\n' > "${_PLUGIN_ROOT}/.codex-plugin/plugin.json"
+  # The requested release is unavailable. Resolve 0.0.2, which is already
+  # cached from the upgrade above, and run it offline on the next launch.
+  cat > "${_FAKE_CURL_DIR}/curl" <<'FALLBACKCURL'
+#!/usr/bin/env bash
+case " $* " in
+  *" https://api.github.com/repos/ory/lumen/releases/latest "*) echo '{"tag_name":"v0.0.2"}' ;;
+  *) exit 22 ;;
+esac
+FALLBACKCURL
+  actual=$(PLUGIN_ROOT="${_PLUGIN_ROOT}" PLUGIN_DATA="${_PLUGIN_DATA}" \
+    PATH="${_FAKE_CURL_DIR}:${PATH}" bash "${_SCRIPT_DIR}/run" version) || exit 1
+  if [ "$actual" != upgraded ]; then
+    echo "  FAIL: an unreleased manifest should run the resolved cached fallback"
+    exit 1
+  fi
+  printf '%s\n' '#!/usr/bin/env bash' 'touch "$CURL_CALLED"' 'exit 22' > "${_FAKE_CURL_DIR}/curl"
+  actual=$(PLUGIN_ROOT="${_PLUGIN_ROOT}" PLUGIN_DATA="${_PLUGIN_DATA}" \
+    PATH="${_FAKE_CURL_DIR}:${PATH}" CURL_CALLED="${_FAKE_CURL_DIR}/called" \
+    bash "${_SCRIPT_DIR}/run" version) || exit 1
+  if [ "$actual" != upgraded ] || [ -e "${_FAKE_CURL_DIR}/called" ]; then
+    echo "  FAIL: the resolved fallback should work offline for the same manifest"
+    exit 1
+  fi
+  echo "  PASS: a cached fallback stays usable offline for the same manifest"
 ) && PASS=$((PASS + 1)) || FAIL=$((FAIL + 1))
 
 echo ""

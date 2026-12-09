@@ -78,6 +78,20 @@ if not defined BINARY (
 
   set "BINARY=%BINARY_ROOT%\bin\!ASSET!"
   if exist "!BINARY!" goto launch
+  :: Remember the fallback only for this requested release and platform.
+  set "FALLBACK_FILE=!BINARY!.fallback"
+  if exist "!FALLBACK_FILE!" (
+    set "CACHED_TAG="
+    for /f "usebackq delims=" %%a in (`findstr /r "^v[0-9][0-9A-Za-z.+-]*$" "!FALLBACK_FILE!"`) do set "CACHED_TAG=%%a"
+    if defined CACHED_TAG (
+      set "CACHED_BINARY=%BINARY_ROOT%\bin\lumen-!CACHED_TAG:~1!-windows-!ARCH!.exe"
+      if exist "!CACHED_BINARY!" (
+        set "BINARY=!CACHED_BINARY!"
+        goto launch
+      )
+    )
+  )
+
   echo Downloading lumen !VERSION! for windows/!ARCH!... >&2
   if not exist "%BINARY_ROOT%\bin" mkdir "%BINARY_ROOT%\bin"
 
@@ -115,11 +129,18 @@ if not defined BINARY (
     set "URL=https://github.com/!REPO!/releases/download/!VERSION!/!ASSET!"
 
     set "BINARY=%BINARY_ROOT%\bin\!ASSET!"
-    if exist "!BINARY!" goto launch
-    call :download "!URL!" "!BINARY!"
-    if errorlevel 1 (
-      echo Error: fallback download also failed >&2
-      exit /b 1
+    if not exist "!BINARY!" (
+      call :download "!URL!" "!BINARY!"
+      if errorlevel 1 (
+        echo Error: fallback download also failed >&2
+        exit /b 1
+      )
+    )
+    set "FALLBACK_TMP=!FALLBACK_FILE!.!RANDOM!.!RANDOM!.tmp"
+    (> "!FALLBACK_TMP!" echo !VERSION!) 2>nul
+    if exist "!FALLBACK_TMP!" (
+      move /Y "!FALLBACK_TMP!" "!FALLBACK_FILE!" >nul 2>&1
+      if errorlevel 1 del /q "!FALLBACK_TMP!"
     )
   )
 )
@@ -134,7 +155,7 @@ call curl -sfL --max-time 300 --retry 3 --retry-delay 2 "%~1" -o "!DOWNLOAD_TMP!
 if errorlevel 1 goto download_failed
 move /Y "!DOWNLOAD_TMP!" "%~2" >nul
 if errorlevel 1 goto download_failed
-echo Installed lumen to %~2 >&2
+echo Installed lumen to "%~2" >&2
 exit /b 0
 
 :download_failed

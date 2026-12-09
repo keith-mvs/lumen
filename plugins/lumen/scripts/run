@@ -86,6 +86,17 @@ if [ -z "$BINARY" ]; then
   if [ -x "$BINARY" ]; then
     exec "$BINARY" "$@"
   fi
+  # Remember the fallback only for this requested release and platform.
+  FALLBACK_FILE="${BINARY}.fallback"
+  if [ -f "$FALLBACK_FILE" ]; then
+    if read -r CACHED_TAG < "$FALLBACK_FILE" && [[ "$CACHED_TAG" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
+      CACHED_BINARY="${BINARY_ROOT}/bin/lumen-${CACHED_TAG#v}-${OS}-${ARCH}${EXT}"
+      if [ -x "$CACHED_BINARY" ]; then
+        exec "$CACHED_BINARY" "$@"
+      fi
+    fi
+  fi
+
   echo "Downloading lumen ${VERSION} for ${OS}/${ARCH}..." >&2
   if ! download_binary "$URL" "$BINARY"; then
     # Fallback: manifest version not released yet — resolve latest from GitHub API
@@ -114,6 +125,11 @@ if [ -z "$BINARY" ]; then
     BINARY="${BINARY_ROOT}/bin/${ASSET}"
     if [ ! -x "$BINARY" ]; then
       download_binary "$URL" "$BINARY"
+    fi
+    if pointer=$(mktemp "${FALLBACK_FILE}.XXXXXX"); then
+      if ! (printf '%s\n' "$VERSION" > "$pointer" && mv -f "$pointer" "$FALLBACK_FILE"); then
+        rm -f "$pointer"
+      fi
     fi
   fi
 fi
