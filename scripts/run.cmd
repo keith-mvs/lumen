@@ -82,8 +82,9 @@ if not defined BINARY (
   set "FALLBACK_FILE=!BINARY!.fallback"
   if exist "!FALLBACK_FILE!" (
     set "CACHED_TAG="
-    for /f "usebackq delims=" %%a in (`findstr /r "^v[0-9][0-9A-Za-z.+-]*$" "!FALLBACK_FILE!"`) do set "CACHED_TAG=%%a"
-    if defined CACHED_TAG (
+    for /f "usebackq delims=" %%a in ("!FALLBACK_FILE!") do set "CACHED_TAG=%%a"
+    echo !CACHED_TAG!| findstr /r "^v[0-9][0-9A-Za-z.+-]*$" >nul 2>&1
+    if not errorlevel 1 (
       set "CACHED_BINARY=%BINARY_ROOT%\bin\lumen-!CACHED_TAG:~1!-windows-!ARCH!.exe"
       if exist "!CACHED_BINARY!" (
         set "BINARY=!CACHED_BINARY!"
