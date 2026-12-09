@@ -94,11 +94,8 @@ if not defined BINARY (
       "https://api.github.com/repos/!REPO!/releases/latest" -o "!TMPJSON!"
 
     set "LATEST_TAG="
-    for /f "tokens=2 delims=:" %%a in ('findstr /r "tag_name" "!TMPJSON!"') do (
-      set "LATEST_TAG=%%~a"
-      set "LATEST_TAG=!LATEST_TAG: =!"
-      set "LATEST_TAG=!LATEST_TAG:,=!"
-      set "LATEST_TAG=!LATEST_TAG:"=!"
+    if exist "!TMPJSON!" (
+      for /f "usebackq delims=" %%a in (`powershell.exe -NoProfile -NonInteractive -Command "$release = Get-Content -Raw -LiteralPath $env:TMPJSON | ConvertFrom-Json; $release.tag_name"`) do set "LATEST_TAG=%%a"
     )
     del "!TMPJSON!" 2>nul
 
