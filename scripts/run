@@ -21,13 +21,12 @@ case "$OS" in
   mingw*|msys*|cygwin*|windows*) OS=windows; EXT=.exe ;;
 esac
 
-# Find binary: check bin/ first, then goreleaser dist/ output, then download
+# Find binary: check bin/ first, then the versioned download cache
 BINARY=""
 for candidate in \
   "${PACKAGE_ROOT}/bin/lumen" \
   "${PACKAGE_ROOT}/bin/lumen${EXT}" \
-  "${PACKAGE_ROOT}/bin/lumen-${OS}-${ARCH}${EXT}" \
-  "${BINARY_ROOT}/bin/lumen-${OS}-${ARCH}${EXT}"; do
+  "${PACKAGE_ROOT}/bin/lumen-${OS}-${ARCH}${EXT}"; do
   if [ -x "$candidate" ]; then
     BINARY="$candidate"
     break
@@ -38,14 +37,25 @@ done
 # then reuse an amd64 binary under emulation or download the published asset.
 if [ -z "$BINARY" ] && [ "$OS" = windows ] && [ "$ARCH" = arm64 ]; then
   ARCH=amd64
-  for candidate in "${PACKAGE_ROOT}/bin/lumen-windows-amd64.exe" "${BINARY_ROOT}/bin/lumen-windows-amd64.exe"; do
-    if [ -x "$candidate" ]; then BINARY="$candidate"; break; fi
-  done
+  candidate="${PACKAGE_ROOT}/bin/lumen-windows-amd64.exe"
+  if [ -x "$candidate" ]; then BINARY="$candidate"; fi
 fi
 
-# Download on first run if no binary found
+download_binary() {
+  local url="$1" target="$2" temp
+  mkdir -p "$(dirname "$target")" || return 1
+  temp=$(mktemp "${target}.XXXXXX") || return 1
+  if curl -fL --progress-bar --max-time 300 --retry 3 --retry-delay 2 "$url" -o "$temp" &&
+    chmod +x "$temp" && mv -f "$temp" "$target"; then
+    echo "Installed lumen to ${target}" >&2
+  else
+    rm -f "$temp"
+    return 1
+  fi
+}
+
+# Resolve the release before consulting the persistent download cache.
 if [ -z "$BINARY" ]; then
-  BINARY="${BINARY_ROOT}/bin/lumen-${OS}-${ARCH}${EXT}"
 
   REPO="ory/lumen"
 
@@ -63,7 +73,7 @@ if [ -z "$BINARY" ]; then
     echo "Error: no release or plugin manifest found in ${PACKAGE_ROOT}" >&2
     exit 1
   fi
-  if [ -z "$VERSION" ] || [ "$VERSION" = "v" ]; then
+  if [[ ! "$VERSION" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
     echo "Error: could not read version from ${MANIFEST}" >&2
     exit 1
   fi
@@ -71,10 +81,13 @@ if [ -z "$BINARY" ]; then
   ASSET="lumen-${VERSION#v}-${OS}-${ARCH}${EXT}"
   URL="https://github.com/${REPO}/releases/download/${VERSION}/${ASSET}"
 
-  echo "Downloading lumen ${VERSION} for ${OS}/${ARCH}..." >&2
-  mkdir -p "$(dirname "$BINARY")"
+  BINARY="${BINARY_ROOT}/bin/${ASSET}"
 
-  if ! curl -fL --progress-bar --max-time 300 --retry 3 --retry-delay 2 "$URL" -o "$BINARY"; then
+  if [ -x "$BINARY" ]; then
+    exec "$BINARY" "$@"
+  fi
+  echo "Downloading lumen ${VERSION} for ${OS}/${ARCH}..." >&2
+  if ! download_binary "$URL" "$BINARY"; then
     # Fallback: manifest version not released yet — resolve latest from GitHub API
     echo "Version ${VERSION} not found, resolving latest release..." >&2
 
@@ -88,7 +101,7 @@ if [ -z "$BINARY" ]; then
       "https://api.github.com/repos/${REPO}/releases/latest" \
       | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
 
-    if [ -z "$LATEST_TAG" ] || ! echo "$LATEST_TAG" | grep -qE '^v[0-9]'; then
+    if [[ ! "$LATEST_TAG" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
       echo "Error: could not resolve latest release from GitHub API" >&2
       exit 1
     fi
@@ -98,11 +111,11 @@ if [ -z "$BINARY" ]; then
     ASSET="lumen-${VERSION#v}-${OS}-${ARCH}${EXT}"
     URL="https://github.com/${REPO}/releases/download/${VERSION}/${ASSET}"
 
-    curl -fL --progress-bar --max-time 300 --retry 3 --retry-delay 2 "$URL" -o "$BINARY"
+    BINARY="${BINARY_ROOT}/bin/${ASSET}"
+    if [ ! -x "$BINARY" ]; then
+      download_binary "$URL" "$BINARY"
+    fi
   fi
-
-  chmod +x "$BINARY"
-  echo "Installed lumen to ${BINARY}" >&2
 fi
 
 exec "$BINARY" "$@"

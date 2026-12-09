@@ -193,7 +193,7 @@ case "$1" in
 esac
 UNAME
   chmod +x "${_FAKE_CURL_DIR}/uname"
-  _EXPECTED_BINARY="${_PLUGIN_DATA}/bin/lumen-windows-amd64.exe"
+  _EXPECTED_BINARY="${_PLUGIN_DATA}/bin/lumen-0.0.1-windows-amd64.exe"
 
   mkdir -p "${_PLUGIN_ROOT}/.codex-plugin"
   printf '{\n  "name": "lumen",\n  "version": "0.0.1"\n}\n' > "${_PLUGIN_ROOT}/.codex-plugin/plugin.json"
@@ -230,12 +230,35 @@ FAKECURL
   fi
   echo "  PASS: Codex plugin manifest resolves and download uses PLUGIN_DATA"
 
+  # Upgrade the plugin while keeping its persistent download directory.
+  printf '{\n  "name": "lumen",\n  "version": "0.0.2"\n}\n' > "${_PLUGIN_ROOT}/.codex-plugin/plugin.json"
+  sed 's/0\.0\.1/0.0.2/g; s/exit 0\\n/echo upgraded\\n/' "${_FAKE_CURL_DIR}/curl" > "${_FAKE_CURL_DIR}/curl-next"
+  mv -f "${_FAKE_CURL_DIR}/curl-next" "${_FAKE_CURL_DIR}/curl"
+  chmod +x "${_FAKE_CURL_DIR}/curl"
+  # Leave an old unversioned download as well as the 0.0.1 cache entry.
+  cp "$_EXPECTED_BINARY" "${_PLUGIN_DATA}/bin/lumen-windows-amd64.exe"
+  actual=$(PLUGIN_ROOT="${_PLUGIN_ROOT}" PLUGIN_DATA="${_PLUGIN_DATA}" \
+    PATH="${_FAKE_CURL_DIR}:${PATH}" bash "${_SCRIPT_DIR}/run" version) || exit 1
+  if [ "$actual" != upgraded ] || [ ! -x "${_PLUGIN_DATA}/bin/lumen-0.0.2-windows-amd64.exe" ]; then
+    echo "  FAIL: plugin upgrade should download and run the new release"
+    exit 1
+  fi
+
+  printf '%s\n' '#!/usr/bin/env bash' 'touch "$CURL_CALLED"' 'exit 22' > "${_FAKE_CURL_DIR}/curl"
+  actual=$(PLUGIN_ROOT="${_PLUGIN_ROOT}" PLUGIN_DATA="${_PLUGIN_DATA}" \
+    PATH="${_FAKE_CURL_DIR}:${PATH}" CURL_CALLED="${_FAKE_CURL_DIR}/called" \
+    bash "${_SCRIPT_DIR}/run" version) || exit 1
+  if [ "$actual" != upgraded ] || [ -e "${_FAKE_CURL_DIR}/called" ]; then
+    echo "  FAIL: matching cache should run without a download"
+    exit 1
+  fi
+  echo "  PASS: upgrade skips stale downloads and reuses the matching release"
+
   # With a bundled Windows executable, the launcher must run it without curl,
   # even when a writable cache already contains a binary for the same release.
   mkdir -p "${_PLUGIN_ROOT}/bin"
   printf '%s\n' '#!/usr/bin/env bash' 'echo "bundled:$1"' > "${_PLUGIN_ROOT}/bin/lumen-windows-amd64.exe"
   chmod +x "${_PLUGIN_ROOT}/bin/lumen-windows-amd64.exe"
-  printf '%s\n' '#!/usr/bin/env bash' 'touch "$CURL_CALLED"' 'exit 22' > "${_FAKE_CURL_DIR}/curl"
   actual=$(PLUGIN_ROOT="${_PLUGIN_ROOT}" PLUGIN_DATA="${_PLUGIN_DATA}" \
     PATH="${_FAKE_CURL_DIR}:${PATH}" CURL_CALLED="${_FAKE_CURL_DIR}/called" \
     bash "${_SCRIPT_DIR}/run" version) || exit 1
@@ -354,8 +377,8 @@ echo "=== stdio first-install MCP handshake test ==="
     *)       _ARCH="$_ARCH_RAW" ;;
   esac
   case "$_OS" in
-    mingw*|msys*|cygwin*|windows*) _EXPECTED_BINARY="${_TMPROOT}/bin/lumen-windows-amd64.exe" ;;
-    *) _EXPECTED_BINARY="${_TMPROOT}/bin/lumen-${_OS}-${_ARCH}" ;;
+    mingw*|msys*|cygwin*|windows*) _EXPECTED_BINARY="${_TMPROOT}/bin/lumen-0.0.1-windows-amd64.exe" ;;
+    *) _EXPECTED_BINARY="${_TMPROOT}/bin/lumen-0.0.1-${_OS}-${_ARCH}" ;;
   esac
 
   _MOCK_BIN="${_MOCK_BIN_DIR}/mock_lumen"

@@ -28,7 +28,7 @@ $buildOK  = $false
 $proc     = $null
 
 try {
-    $expectedBinary = Join-Path $PluginData 'bin\lumen-windows-amd64.exe'
+    $expectedBinary = Join-Path $PluginData 'bin\lumen-0.0.1-windows-amd64.exe'
 
     # Build the mock MCP server — pure Go, no CGO.
     $mockBin = Join-Path $MockBinDir 'mock_lumen.exe'

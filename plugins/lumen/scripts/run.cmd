@@ -32,19 +32,16 @@ if not defined LUMEN_EMBED_MODEL set "LUMEN_EMBED_MODEL=ordis/jina-embeddings-v2
 set "BINARY="
 if exist "%PACKAGE_ROOT%\bin\lumen.exe" set "BINARY=%PACKAGE_ROOT%\bin\lumen.exe"
 if not defined BINARY if exist "%PACKAGE_ROOT%\bin\lumen-windows-%ARCH%.exe" set "BINARY=%PACKAGE_ROOT%\bin\lumen-windows-%ARCH%.exe"
-if not defined BINARY if exist "%BINARY_ROOT%\bin\lumen-windows-%ARCH%.exe" set "BINARY=%BINARY_ROOT%\bin\lumen-windows-%ARCH%.exe"
 
 :: Releases ship Windows amd64 only. Prefer a native ARM64 build above,
 :: then reuse or download the amd64 executable for Windows emulation.
 if not defined BINARY if "%ARCH%"=="arm64" (
   set "ARCH=amd64"
   if exist "%PACKAGE_ROOT%\bin\lumen-windows-amd64.exe" set "BINARY=%PACKAGE_ROOT%\bin\lumen-windows-amd64.exe"
-  if not defined BINARY if exist "%BINARY_ROOT%\bin\lumen-windows-amd64.exe" set "BINARY=%BINARY_ROOT%\bin\lumen-windows-amd64.exe"
 )
 
-:: Download on first run if binary is missing
+:: Resolve the release before consulting the persistent download cache.
 if not defined BINARY (
-  set "BINARY=%BINARY_ROOT%\bin\lumen-windows-%ARCH%.exe"
   set "REPO=ory/lumen"
 
   :: The repository launcher reads release-please metadata. The isolated Codex
@@ -70,7 +67,8 @@ if not defined BINARY (
     )
   )
 
-  if "!VERSION!"=="" (
+  echo !VERSION!| findstr /r "^v[0-9][0-9A-Za-z.+-]*$" >nul 2>&1
+  if errorlevel 1 (
     echo Error: could not read version from !MANIFEST! >&2
     exit /b 1
   )
@@ -78,10 +76,12 @@ if not defined BINARY (
   set "ASSET=lumen-!VERSION:~1!-windows-!ARCH!.exe"
   set "URL=https://github.com/!REPO!/releases/download/!VERSION!/!ASSET!"
 
+  set "BINARY=%BINARY_ROOT%\bin\!ASSET!"
+  if exist "!BINARY!" goto launch
   echo Downloading lumen !VERSION! for windows/!ARCH!... >&2
   if not exist "%BINARY_ROOT%\bin" mkdir "%BINARY_ROOT%\bin"
 
-  call curl -sfL --max-time 300 --retry 3 --retry-delay 2 "!URL!" -o "!BINARY!"
+  call :download "!URL!" "!BINARY!"
   if errorlevel 1 (
     :: Fallback: manifest version not released yet — resolve latest from GitHub API
     echo Version !VERSION! not found, resolving latest release... >&2
@@ -89,7 +89,7 @@ if not defined BINARY (
     set "AUTH_HEADER="
     if defined GITHUB_TOKEN set "AUTH_HEADER=-H "Authorization: token %GITHUB_TOKEN%""
 
-    set "TMPJSON=%TEMP%\lumen-latest.json"
+    set "TMPJSON=%TEMP%\lumen-latest-!RANDOM!-!RANDOM!.json"
     call curl -sfL !AUTH_HEADER! --max-time 30 --retry 2 --retry-delay 2 ^
       "https://api.github.com/repos/!REPO!/releases/latest" -o "!TMPJSON!"
 
@@ -106,7 +106,7 @@ if not defined BINARY (
       echo Error: could not resolve latest release from GitHub API >&2
       exit /b 1
     )
-    echo !LATEST_TAG! | findstr /r "^v[0-9]" >nul 2>&1
+    echo !LATEST_TAG!| findstr /r "^v[0-9][0-9A-Za-z.+-]*$" >nul 2>&1
     if errorlevel 1 (
       echo Error: resolved tag "!LATEST_TAG!" does not look like a version >&2
       exit /b 1
@@ -117,14 +117,29 @@ if not defined BINARY (
     set "ASSET=lumen-!VERSION:~1!-windows-!ARCH!.exe"
     set "URL=https://github.com/!REPO!/releases/download/!VERSION!/!ASSET!"
 
-    call curl -sfL --max-time 300 --retry 3 --retry-delay 2 "!URL!" -o "!BINARY!"
+    set "BINARY=%BINARY_ROOT%\bin\!ASSET!"
+    if exist "!BINARY!" goto launch
+    call :download "!URL!" "!BINARY!"
     if errorlevel 1 (
       echo Error: fallback download also failed >&2
       exit /b 1
     )
   )
-
-  echo Installed lumen to !BINARY! >&2
 )
 
+:launch
 "%BINARY%" %*
+exit /b %ERRORLEVEL%
+
+:download
+set "DOWNLOAD_TMP=%~2.!RANDOM!.!RANDOM!.tmp"
+call curl -sfL --max-time 300 --retry 3 --retry-delay 2 "%~1" -o "!DOWNLOAD_TMP!"
+if errorlevel 1 goto download_failed
+move /Y "!DOWNLOAD_TMP!" "%~2" >nul
+if errorlevel 1 goto download_failed
+echo Installed lumen to %~2 >&2
+exit /b 0
+
+:download_failed
+if exist "!DOWNLOAD_TMP!" del /q "!DOWNLOAD_TMP!"
+exit /b 1
