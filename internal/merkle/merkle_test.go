@@ -243,6 +243,35 @@ func TestBuildTree_SkipsPermissionDeniedFile(t *testing.T) {
 	}
 }
 
+func TestBuildTree_SkipsVanishedChildDirectory(t *testing.T) {
+	dir := t.TempDir()
+	child := filepath.Join(dir, "a-vanishing")
+	if err := os.Mkdir(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "z-survivor.go", "package main\n")
+
+	removed := false
+	tree, err := BuildTree(dir, func(rel string, isDir bool) bool {
+		if isDir && rel == "a-vanishing" {
+			if err := os.Remove(child); err != nil {
+				t.Fatal(err)
+			}
+			removed = true
+		}
+		return DefaultSkip(rel, isDir)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !removed {
+		t.Fatal("test did not remove the child before traversal")
+	}
+	if _, ok := tree.Files["z-survivor.go"]; !ok {
+		t.Fatalf("surviving sibling was not indexed: %v", tree.Files)
+	}
+}
+
 func TestBuildTree_MissingRoot(t *testing.T) {
 	if _, err := BuildTree(filepath.Join(t.TempDir(), "missing"), nil); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("missing root: got %v, want fs.ErrNotExist", err)
