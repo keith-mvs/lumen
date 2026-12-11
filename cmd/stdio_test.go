@@ -498,6 +498,66 @@ func TestIndexerCache_GetOrCreate_RefusesExcludedGitCollection(t *testing.T) {
 	}
 }
 
+func TestIndexerCache_GetOrCreate_RefusesExcludedRequestedPath(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	parent := t.TempDir()
+	requested := filepath.Join(parent, "excluded")
+	if err := os.Mkdir(requested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ic := &indexerCache{embedder: &stubEmbedder{}, cfg: newTestConfigService(t, 512), log: discardLog}
+	idx, _, _, err := ic.getOrCreate(parent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = idx.Close() })
+	if got, root, _, err := ic.getOrCreate(requested, parent); got != idx || root != parent || err != nil {
+		t.Fatalf("prime alias: indexer %p, root %q, error %v", got, root, err)
+	}
+	if err := os.WriteFile(filepath.Join(requested, ".lumenignore"), []byte("**\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, _, _, err := ic.getOrCreate(requested, parent); got != nil || !errors.Is(err, errRootUnindexable) {
+		t.Errorf("excluded requested alias: indexer %p, error %v", got, err)
+	}
+}
+
+func TestIndexerCache_GetOrCreate_RefusesExcludedRequestedRepo(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	external := t.TempDir()
+	repo := t.TempDir()
+	cached := filepath.Join(repo, "cached")
+	uncached := filepath.Join(repo, "uncached")
+	for _, path := range []string{cached, uncached} {
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ic := &indexerCache{embedder: &stubEmbedder{}, cfg: newTestConfigService(t, 512), log: discardLog}
+	idx, _, _, err := ic.getOrCreate(external, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = idx.Close() })
+	if got, root, _, err := ic.getOrCreate(cached, external); got != idx || root != external || err != nil {
+		t.Fatalf("prime external alias: indexer %p, root %q, error %v", got, root, err)
+	}
+
+	// The requested repository can appear after the alias has been cached.
+	if out, err := exec.Command("git", "init", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".lumenignore"), []byte("**\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{cached, uncached} {
+		if got, _, _, err := ic.getOrCreate(path, external); got != nil || !errors.Is(err, errRootUnindexable) {
+			t.Errorf("excluded requested repository for %q: indexer %p, error %v", path, got, err)
+		}
+	}
+}
+
 func TestIndexerCache_GetOrCreate_FastPathEffectiveRoot(t *testing.T) {
 	// Regression: the fast path (second call to same path) must return the
 	// correct effectiveRoot (the parent), not the requested subdirectory path.

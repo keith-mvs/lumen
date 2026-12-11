@@ -499,6 +499,14 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 		modelName = model[0]
 	}
 
+	// Validate the request before selecting or reusing an index. An explicit
+	// working directory can point at a different repository, and the user's
+	// repository may have changed since an alias was cached.
+	requestedRepo, _ := git.RepoRoot(projectPath)
+	if err := checkIndexRoots(projectPath, requestedRepo); err != nil {
+		return nil, projectPath, "", err
+	}
+
 	// Fast path: read lock for already-cached indexers.
 	ic.mu.RLock()
 	if ic.cache != nil {
