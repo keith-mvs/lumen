@@ -461,6 +461,43 @@ func TestIndexerCache_GetOrCreate_SkipsExistingHomeIndex(t *testing.T) {
 	}
 }
 
+func TestIndexerCache_GetOrCreate_RefusesExcludedGitCollection(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "init", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	src := filepath.Join(repo, "src")
+	project := filepath.Join(src, "cached")
+	uncached := filepath.Join(src, "uncached")
+	for _, path := range []string{project, uncached} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ic := &indexerCache{embedder: &stubEmbedder{}, cfg: newTestConfigService(t, 512), log: discardLog}
+	repoIdx, _, _, err := ic.getOrCreate(repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repoIdx.Close() })
+	idx, root, _, err := ic.getOrCreate(project, "")
+	if err != nil || root != src {
+		t.Fatalf("prime nested index: root %q, error %v", root, err)
+	}
+	t.Cleanup(func() { _ = idx.Close() })
+
+	if err := os.WriteFile(filepath.Join(repo, ".lumenignore"), []byte("**\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{project, uncached} {
+		got, _, _, err := ic.getOrCreate(path, "")
+		if got != nil || !errors.Is(err, errRootUnindexable) {
+			t.Errorf("excluded Git collection for %q: indexer %p, error %v", path, got, err)
+		}
+	}
+}
+
 func TestIndexerCache_GetOrCreate_FastPathEffectiveRoot(t *testing.T) {
 	// Regression: the fast path (second call to same path) must return the
 	// correct effectiveRoot (the parent), not the requested subdirectory path.

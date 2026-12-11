@@ -168,10 +168,11 @@ var (
 var errRootUnindexable = errors.New("root is not indexable")
 
 type cacheEntry struct {
-	idx           *index.Indexer
-	effectiveRoot string
-	model         string
-	lastCheckedAt time.Time // zero means never checked
+	idx            *index.Indexer
+	effectiveRoot  string
+	repositoryRoot string
+	model          string
+	lastCheckedAt  time.Time // zero means never checked
 }
 
 // cacheKey scopes cache entries by both project path and embedding model.
@@ -470,6 +471,19 @@ func checkIndexRoot(root string) error {
 	return nil
 }
 
+// checkIndexRoots checks the selected directory and the worktree root that
+// owns its shared collection. The repository root is cached with the indexer
+// so revalidating an ignore file never requires another Git subprocess.
+func checkIndexRoots(root, repositoryRoot string) error {
+	if err := checkIndexRoot(root); err != nil {
+		return err
+	}
+	if repositoryRoot != "" && repositoryRoot != root {
+		return checkIndexRoot(repositoryRoot)
+	}
+	return nil
+}
+
 // getOrCreate returns an existing Indexer for the given project path (or a
 // parent index if one exists), along with the effective root directory used by
 // the indexer, and a non-empty seedWarning if seeding from a sibling worktree
@@ -490,7 +504,7 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 	if ic.cache != nil {
 		if entry, ok := ic.cacheGet(projectPath, modelName); ok {
 			ic.mu.RUnlock()
-			if err := checkIndexRoot(entry.effectiveRoot); err != nil {
+			if err := checkIndexRoots(entry.effectiveRoot, entry.repositoryRoot); err != nil {
 				return nil, entry.effectiveRoot, "", err
 			}
 			ic.logger().Debug("indexer cache hit",
@@ -512,7 +526,7 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 	}
 	// Double-check: another goroutine may have created it while we waited.
 	if entry, ok := ic.cacheGet(projectPath, modelName); ok {
-		if err := checkIndexRoot(entry.effectiveRoot); err != nil {
+		if err := checkIndexRoots(entry.effectiveRoot, entry.repositoryRoot); err != nil {
 			return nil, entry.effectiveRoot, "", err
 		}
 		return entry.idx, entry.effectiveRoot, "", nil
@@ -546,7 +560,8 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 		effectiveRoot = ic.findEffectiveRoot(projectPath, modelName)
 	}
 
-	if err := checkIndexRoot(effectiveRoot); err != nil {
+	repositoryRoot, _ := git.RepoRoot(effectiveRoot)
+	if err := checkIndexRoots(effectiveRoot, repositoryRoot); err != nil {
 		return nil, effectiveRoot, "", err
 	}
 
@@ -559,7 +574,7 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 	// and write results into a different DB.
 	if effectiveRoot != projectPath {
 		if entry, ok := ic.cacheGet(effectiveRoot, modelName); ok && entry.effectiveRoot == effectiveRoot {
-			ic.cacheSet(projectPath, modelName, cacheEntry{idx: entry.idx, effectiveRoot: effectiveRoot, model: modelName})
+			ic.cacheSet(projectPath, modelName, cacheEntry{idx: entry.idx, effectiveRoot: effectiveRoot, repositoryRoot: repositoryRoot, model: modelName})
 			return entry.idx, effectiveRoot, "", nil
 		}
 	}
@@ -597,7 +612,7 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 	// Pre-populate the freshness TTL if the index was recently stamped by
 	// background pre-warming (SessionStart hook). This avoids a redundant
 	// merkle walk on the very first search in a new session.
-	entry := cacheEntry{idx: idx, effectiveRoot: effectiveRoot, model: modelName}
+	entry := cacheEntry{idx: idx, effectiveRoot: effectiveRoot, repositoryRoot: repositoryRoot, model: modelName}
 	if lastAt, ok := idx.LastIndexedAt(effectiveRoot); ok {
 		ttl := ic.getFreshnessTTL()
 		if time.Since(lastAt) < ttl {
@@ -616,7 +631,7 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 
 	ic.cacheSet(effectiveRoot, modelName, entry)
 	if effectiveRoot != projectPath {
-		ic.cacheSet(projectPath, modelName, cacheEntry{idx: idx, effectiveRoot: effectiveRoot, model: modelName, lastCheckedAt: entry.lastCheckedAt})
+		ic.cacheSet(projectPath, modelName, cacheEntry{idx: idx, effectiveRoot: effectiveRoot, repositoryRoot: repositoryRoot, model: modelName, lastCheckedAt: entry.lastCheckedAt})
 	}
 	return idx, effectiveRoot, seedWarning, nil
 }
