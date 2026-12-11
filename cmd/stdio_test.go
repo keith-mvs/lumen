@@ -423,6 +423,44 @@ func TestIndexerCache_GetOrCreate_RefusesNewCatchAllOnCachedRoot(t *testing.T) {
 	}
 }
 
+func TestIndexerCache_GetOrCreate_SkipsExistingHomeIndex(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	ic := &indexerCache{embedder: &stubEmbedder{}, cfg: newTestConfigService(t, 512), log: discardLog}
+
+	dbPath := ic.dbPath(home, ic.currentModel())
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		preferred string
+	}{
+		{"ancestor", ""},
+		{"preferred", home},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := filepath.Join(home, tc.name)
+			if err := os.Mkdir(project, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			idx, root, _, err := ic.getOrCreate(project, tc.preferred)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = idx.Close() })
+			if root != project {
+				t.Errorf("effective root: got %q, want project %q", root, project)
+			}
+		})
+	}
+}
+
 func TestIndexerCache_GetOrCreate_FastPathEffectiveRoot(t *testing.T) {
 	// Regression: the fast path (second call to same path) must return the
 	// correct effectiveRoot (the parent), not the requested subdirectory path.

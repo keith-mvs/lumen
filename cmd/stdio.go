@@ -404,13 +404,8 @@ func (ic *indexerCache) findEffectiveRoot(path string, model ...string) string {
 			}
 		}
 
-		if !pathCrossesSkipDir(candidate, path) {
-			if _, ok := ic.cacheGet(candidate, modelName); ok {
-				return candidate
-			}
-			if _, err := os.Stat(ic.dbPath(candidate, modelName)); err == nil {
-				return candidate
-			}
+		if !pathCrossesSkipDir(candidate, path) && ic.hasIndex(candidate, modelName) && checkIndexRoot(candidate) == nil {
+			return candidate
 		}
 		parent := filepath.Dir(candidate)
 		if parent == candidate {
@@ -536,12 +531,12 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 		// making every first search prohibitively slow. Once an index exists at
 		// the preferred root, subsequent searches reuse it and benefit from the
 		// shared project-wide index.
-		if _, err := os.Stat(ic.dbPath(clean, modelName)); err == nil {
+		if _, err := os.Stat(ic.dbPath(clean, modelName)); err == nil && checkIndexRoot(clean) == nil {
 			effectiveRoot = clean
 		} else {
 			effectiveRoot = ic.findEffectiveRoot(projectPath, modelName)
 		}
-	} else if git.IsWorktree(projectPath) && preferredRoot != "" && ic.hasIndex(preferredRoot, modelName) {
+	} else if git.IsWorktree(projectPath) && preferredRoot != "" && ic.hasIndex(preferredRoot, modelName) && checkIndexRoot(preferredRoot) == nil {
 		// projectPath is a worktree but the parent project (preferredRoot) is
 		// already indexed — reuse the parent index instead of creating a new
 		// one. This handles the case where a search path points into an
