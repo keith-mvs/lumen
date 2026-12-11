@@ -372,6 +372,57 @@ func TestIndexerCache_GetOrCreate_RefusesUnindexableRoot(t *testing.T) {
 	}
 }
 
+func TestIndexerCache_GetOrCreate_RefusesRelativeHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Chdir(home)
+	ic := &indexerCache{embedder: &stubEmbedder{}, cfg: newTestConfigService(t, 512), log: discardLog}
+
+	idx, _, _, err := ic.getOrCreate(".", "")
+	if idx != nil {
+		t.Cleanup(func() { _ = idx.Close() })
+	}
+	if !errors.Is(err, errRootUnindexable) {
+		t.Fatalf("getOrCreate(.) in home: got %v, want errRootUnindexable", err)
+	}
+}
+
+func TestIndexerCache_GetOrCreate_RefusesNewCatchAllOnCachedRoot(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	parent := t.TempDir()
+	child := filepath.Join(parent, "child")
+	if err := os.Mkdir(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ic := &indexerCache{embedder: &stubEmbedder{}, cfg: newTestConfigService(t, 512), log: discardLog}
+	idx, _, _, err := ic.getOrCreate(parent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = idx.Close() })
+	if _, root, _, err := ic.getOrCreate(child, parent); err != nil || root != parent {
+		t.Fatalf("prime alias: root %q, error %v", root, err)
+	}
+
+	ignoreFile := filepath.Join(parent, ".lumenignore")
+	if err := os.WriteFile(ignoreFile, []byte("**\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{parent, child} {
+		if got, root, _, err := ic.getOrCreate(path, ""); got != nil || root != parent || !errors.Is(err, errRootUnindexable) {
+			t.Errorf("cached path %q: root %q, indexer %p, error %v", path, root, got, err)
+		}
+	}
+	if err := os.Remove(ignoreFile); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _, err := ic.getOrCreate(child, parent); got != idx || err != nil {
+		t.Errorf("after removing catch-all: indexer %p, want %p, error %v", got, idx, err)
+	}
+}
+
 func TestIndexerCache_GetOrCreate_FastPathEffectiveRoot(t *testing.T) {
 	// Regression: the fast path (second call to same path) must return the
 	// correct effectiveRoot (the parent), not the requested subdirectory path.

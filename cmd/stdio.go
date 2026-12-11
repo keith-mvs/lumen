@@ -462,6 +462,19 @@ func (ic *indexerCache) hasIndex(projectPath string, model ...string) bool {
 	return err == nil
 }
 
+// checkIndexRoot applies the CLI root policy to the actual directory, including
+// relative MCP paths and roots previously accepted by the cache.
+func checkIndexRoot(root string) error {
+	absoluteRoot, err := filepath.Abs(root)
+	if err != nil {
+		return fmt.Errorf("resolve index root: %w", err)
+	}
+	if unindexable, reason := merkle.IsRootUnindexable(absoluteRoot); unindexable {
+		return fmt.Errorf("%w: %s (%s)", errRootUnindexable, absoluteRoot, reason)
+	}
+	return nil
+}
+
 // getOrCreate returns an existing Indexer for the given project path (or a
 // parent index if one exists), along with the effective root directory used by
 // the indexer, and a non-empty seedWarning if seeding from a sibling worktree
@@ -482,6 +495,9 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 	if ic.cache != nil {
 		if entry, ok := ic.cacheGet(projectPath, modelName); ok {
 			ic.mu.RUnlock()
+			if err := checkIndexRoot(entry.effectiveRoot); err != nil {
+				return nil, entry.effectiveRoot, "", err
+			}
 			ic.logger().Debug("indexer cache hit",
 				"project_path", projectPath,
 				"effective_root", entry.effectiveRoot,
@@ -501,6 +517,9 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 	}
 	// Double-check: another goroutine may have created it while we waited.
 	if entry, ok := ic.cacheGet(projectPath, modelName); ok {
+		if err := checkIndexRoot(entry.effectiveRoot); err != nil {
+			return nil, entry.effectiveRoot, "", err
+		}
 		return entry.idx, entry.effectiveRoot, "", nil
 	}
 
@@ -532,15 +551,8 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 		effectiveRoot = ic.findEffectiveRoot(projectPath, modelName)
 	}
 
-	// Refuse roots that should never be indexed: the user's home directory,
-	// filesystem/system roots, or a directory whose .lumenignore declares
-	// everything ignored. Without this the indexer walks a huge, machine-managed
-	// tree — on Windows that means crawling %USERPROFILE%\AppData and choking on
-	// files other processes hold open. The CLI (cmd/index.go) already guards
-	// here; this mirrors it on the MCP path. Returning before any cacheSet keeps
-	// refused roots out of the cache so the guard is consulted on every call.
-	if unindexable, reason := merkle.IsRootUnindexable(effectiveRoot); unindexable {
-		return nil, effectiveRoot, "", fmt.Errorf("%w: %s (%s)", errRootUnindexable, effectiveRoot, reason)
+	if err := checkIndexRoot(effectiveRoot); err != nil {
+		return nil, effectiveRoot, "", err
 	}
 
 	// If a parent index is already cached, alias and return.
