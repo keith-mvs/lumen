@@ -45,7 +45,7 @@ download_binary() {
   local url="$1" target="$2" temp
   mkdir -p "$(dirname "$target")" || return 1
   temp=$(mktemp "${target}.XXXXXX") || return 1
-  if curl -fL --progress-bar --max-time 300 --retry 3 --retry-delay 2 "$url" -o "$temp" &&
+  if curl -fL --progress-bar --max-time "${3:-300}" --retry "${4:-3}" --retry-delay 2 "$url" -o "$temp" &&
     chmod +x "$temp" && mv -f "$temp" "$target"; then
     echo "Installed lumen to ${target}" >&2
   else
@@ -104,6 +104,15 @@ if [ -z "$BINARY" ]; then
     if [[ "$CACHED_TAG" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
       CACHED_BINARY="${BINARY_ROOT}/bin/lumen-${CACHED_TAG#v}-${OS}-${ARCH}${EXT}"
       if [ -x "$CACHED_BINARY" ]; then
+        # Recheck the requested release at most once a day while the
+        # fallback still works. Keep that retry short for offline launches.
+        if [ -n "$(find "$FALLBACK_FILE" -mmin -1440 -print)" ]; then
+          exec "$CACHED_BINARY" "$@"
+        fi
+        if download_binary "$URL" "$BINARY" 10 0; then
+          exec "$BINARY" "$@"
+        fi
+        touch "$FALLBACK_FILE" || true
         exec "$CACHED_BINARY" "$@"
       fi
     fi

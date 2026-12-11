@@ -87,6 +87,15 @@ if not defined BINARY (
     if not errorlevel 1 (
       set "CACHED_BINARY=%BINARY_ROOT%\bin\lumen-!CACHED_TAG:~1!-windows-!ARCH!.exe"
       if exist "!CACHED_BINARY!" (
+        :: Recheck the requested release at most once a day. Bound the
+        :: attempt so the cached fallback can still run offline.
+        for /f "usebackq delims=" %%a in (`powershell.exe -NoProfile -NonInteractive -Command "if ((Get-Item -LiteralPath $env:FALLBACK_FILE).LastWriteTimeUtc -gt [DateTime]::UtcNow.AddDays(-1)) { 'fresh' }"`) do if "%%a"=="fresh" (
+          set "BINARY=!CACHED_BINARY!"
+          goto launch
+        )
+        call :download "!URL!" "!BINARY!" 10 0
+        if not errorlevel 1 goto launch
+        call :remember_fallback "!CACHED_TAG!"
         set "BINARY=!CACHED_BINARY!"
         goto launch
       )
@@ -137,12 +146,7 @@ if not defined BINARY (
         exit /b 1
       )
     )
-    set "FALLBACK_TMP=!FALLBACK_FILE!.!RANDOM!.!RANDOM!.tmp"
-    (> "!FALLBACK_TMP!" echo !VERSION!) 2>nul
-    if exist "!FALLBACK_TMP!" (
-      move /Y "!FALLBACK_TMP!" "!FALLBACK_FILE!" >nul 2>&1
-      if errorlevel 1 del /q "!FALLBACK_TMP!"
-    )
+    call :remember_fallback "!VERSION!"
   )
 )
 
@@ -152,7 +156,11 @@ exit /b %ERRORLEVEL%
 
 :download
 set "DOWNLOAD_TMP=%~2.!RANDOM!.!RANDOM!.tmp"
-call curl -sfL --max-time 300 --retry 3 --retry-delay 2 "%~1" -o "!DOWNLOAD_TMP!"
+set "DOWNLOAD_TIMEOUT=%~3"
+set "DOWNLOAD_RETRIES=%~4"
+if not defined DOWNLOAD_TIMEOUT set "DOWNLOAD_TIMEOUT=300"
+if not defined DOWNLOAD_RETRIES set "DOWNLOAD_RETRIES=3"
+call curl -sfL --max-time !DOWNLOAD_TIMEOUT! --retry !DOWNLOAD_RETRIES! --retry-delay 2 "%~1" -o "!DOWNLOAD_TMP!"
 if errorlevel 1 goto download_failed
 move /Y "!DOWNLOAD_TMP!" "%~2" >nul
 if errorlevel 1 goto download_failed
@@ -162,3 +170,12 @@ exit /b 0
 :download_failed
 if exist "!DOWNLOAD_TMP!" del /q "!DOWNLOAD_TMP!"
 exit /b 1
+
+:remember_fallback
+set "FALLBACK_TMP=!FALLBACK_FILE!.!RANDOM!.!RANDOM!.tmp"
+(> "!FALLBACK_TMP!" echo %~1) 2>nul
+if exist "!FALLBACK_TMP!" (
+  move /Y "!FALLBACK_TMP!" "!FALLBACK_FILE!" >nul 2>&1
+  if errorlevel 1 del /q "!FALLBACK_TMP!"
+)
+exit /b 0

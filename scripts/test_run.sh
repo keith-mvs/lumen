@@ -296,6 +296,48 @@ FALLBACKCURL
     exit 1
   fi
   echo "  PASS: a cached fallback stays usable offline for the same manifest"
+
+  fallback="${_PLUGIN_DATA}/bin/lumen-0.0.3-windows-amd64.exe.fallback"
+  touch -t 200001010000 "$fallback"
+  actual=$(PLUGIN_ROOT="${_PLUGIN_ROOT}" PLUGIN_DATA="${_PLUGIN_DATA}" \
+    PATH="${_FAKE_CURL_DIR}:${PATH}" CURL_CALLED="${_FAKE_CURL_DIR}/called" \
+    bash "${_SCRIPT_DIR}/run" version) || exit 1
+  if [ "$actual" != upgraded ] || [ ! -e "${_FAKE_CURL_DIR}/called" ]; then
+    echo "  FAIL: an expired fallback should retry the requested release and still work offline"
+    exit 1
+  fi
+  rm "${_FAKE_CURL_DIR}/called"
+  actual=$(PLUGIN_ROOT="${_PLUGIN_ROOT}" PLUGIN_DATA="${_PLUGIN_DATA}" \
+    PATH="${_FAKE_CURL_DIR}:${PATH}" CURL_CALLED="${_FAKE_CURL_DIR}/called" \
+    bash "${_SCRIPT_DIR}/run" version) || exit 1
+  if [ "$actual" != upgraded ] || [ -e "${_FAKE_CURL_DIR}/called" ]; then
+    echo "  FAIL: a failed refresh should still defer the next download attempt"
+    exit 1
+  fi
+
+  cat > "${_FAKE_CURL_DIR}/curl" <<'RELEASECURL'
+#!/usr/bin/env bash
+case " $* " in
+  *" https://github.com/ory/lumen/releases/download/v0.0.3/lumen-0.0.3-windows-amd64.exe "*) ;;
+  *) exit 22 ;;
+esac
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = -o ]; then
+    printf '%s\n' '#!/usr/bin/env bash' 'echo promoted' > "$2"
+    exit 0
+  fi
+  shift
+done
+exit 22
+RELEASECURL
+  touch -t 200001010000 "$fallback"
+  actual=$(PLUGIN_ROOT="${_PLUGIN_ROOT}" PLUGIN_DATA="${_PLUGIN_DATA}" \
+    PATH="${_FAKE_CURL_DIR}:${PATH}" bash "${_SCRIPT_DIR}/run" version) || exit 1
+  if [ "$actual" != promoted ]; then
+    echo "  FAIL: an expired fallback should be replaced by the newly published requested release"
+    exit 1
+  fi
+  echo "  PASS: expired fallback retries once, stays runnable offline, and yields to the requested release"
 ) && PASS=$((PASS + 1)) || FAIL=$((FAIL + 1))
 
 echo ""
