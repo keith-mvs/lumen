@@ -558,6 +558,34 @@ func TestIndexerCache_GetOrCreate_RefusesExcludedRequestedRepo(t *testing.T) {
 	}
 }
 
+func TestIndexerCache_GetOrCreate_CacheHitDoesNotRunGit(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("uses a POSIX Git shim")
+	}
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	project := t.TempDir()
+	ic := &indexerCache{embedder: &stubEmbedder{}, cfg: newTestConfigService(t, 512), log: discardLog}
+	idx, _, _, err := ic.getOrCreate(project, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = idx.Close() })
+
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "git-called")
+	t.Setenv("LUMEN_TEST_GIT_MARKER", marker)
+	t.Setenv("PATH", bin)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nprintf called > \"$LUMEN_TEST_GIT_MARKER\"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _, err := ic.getOrCreate(project, ""); got != idx || err != nil {
+		t.Fatalf("cache hit: indexer %p, want %p, error %v", got, idx, err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cache hit should not invoke Git: marker stat returned %v", err)
+	}
+}
+
 func TestIndexerCache_GetOrCreate_FastPathEffectiveRoot(t *testing.T) {
 	// Regression: the fast path (second call to same path) must return the
 	// correct effectiveRoot (the parent), not the requested subdirectory path.
