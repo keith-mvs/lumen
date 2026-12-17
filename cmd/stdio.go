@@ -509,6 +509,9 @@ func checkIndexScope(root string) error {
 		path = resolved
 	}
 	for {
+		if isExcludedSubtree(path) {
+			return checkIndexRoot(path)
+		}
 		if git.IsValidGitRoot(path) {
 			if path != root {
 				return checkIndexRoot(path)
