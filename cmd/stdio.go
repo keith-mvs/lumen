@@ -404,8 +404,16 @@ func (ic *indexerCache) findEffectiveRoot(path string, model ...string) string {
 			}
 		}
 
-		if !pathCrossesSkipDir(candidate, path) && ic.hasIndex(candidate, modelName) && checkIndexRoot(candidate) == nil {
-			return candidate
+		if !pathCrossesSkipDir(candidate, path) && ic.hasIndex(candidate, modelName) {
+			// Adopt an indexable ancestor index. Also return an ancestor whose
+			// index is excluded by a .lumenignore catch-all: the caller refuses
+			// it, so that skipping the exclusion never authorizes indexing the
+			// subtree below it from a fresh descendant index. Home and system
+			// roots are skipped instead; that refusal applies only to the
+			// directory itself, and projects below it stay indexable.
+			if checkIndexRoot(candidate) == nil || isExcludedSubtree(candidate) {
+				return candidate
+			}
 		}
 		parent := filepath.Dir(candidate)
 		if parent == candidate {
@@ -468,6 +476,19 @@ func checkIndexRoot(root string) error {
 		return fmt.Errorf("%w: %s (%s)", errRootUnindexable, absoluteRoot, reason)
 	}
 	return nil
+}
+
+// isExcludedSubtree reports whether dir carries a .lumenignore catch-all,
+// which excludes the directory together with everything beneath it. Unlike
+// the home and system-root refusals it is not limited to dir becoming an
+// index root itself.
+func isExcludedSubtree(dir string) bool {
+	absoluteDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	unindexable, reason := merkle.IsRootUnindexable(absoluteDir)
+	return unindexable && reason == merkle.RootReasonIgnoreCatchAll
 }
 
 // checkIndexScope checks the directory and its current Git worktree root.

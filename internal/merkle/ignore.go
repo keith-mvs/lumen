@@ -333,6 +333,16 @@ func resolvePath(dir string) string {
 	return filepath.Clean(dir)
 }
 
+// Reasons reported by IsRootUnindexable. The system-root and home-directory
+// refusals apply only to the directory itself (projects below $HOME are
+// indexable); a .lumenignore catch-all is a directory exclusion that also
+// covers everything beneath the directory.
+const (
+	RootReasonSystemRoot     = "hardcoded system root"
+	RootReasonHomeDir        = "user home directory"
+	RootReasonIgnoreCatchAll = ".lumenignore catch-all pattern"
+)
+
 // IsRootUnindexable reports whether dir is unsuitable as a Lumen index root.
 // When true, the returned string is a short human-readable reason suitable for
 // inclusion in an error message. When false, the reason is empty.
@@ -358,13 +368,13 @@ func IsRootUnindexable(dir string) (bool, string) {
 	clean := filepath.Clean(dir)
 	resolved := resolvePath(dir)
 	if refusedRoots[clean] || refusedRoots[resolved] {
-		return true, "hardcoded system root"
+		return true, RootReasonSystemRoot
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		homeClean := filepath.Clean(home)
 		homeResolved := resolvePath(home)
 		if homeClean == clean || homeClean == resolved || homeResolved == clean || homeResolved == resolved {
-			return true, "user home directory"
+			return true, RootReasonHomeDir
 		}
 	}
 
@@ -380,7 +390,7 @@ func IsRootUnindexable(dir string) (bool, string) {
 	const probeRoot = "lumen-root-probe-X9F2K7M3"
 	const probeNested = "lumen-root-probe-X9F2K7M3/L8B4Q1P5R6N2"
 	if gi.MatchesPath(probeRoot) && gi.MatchesPath(probeNested) {
-		return true, ".lumenignore catch-all pattern"
+		return true, RootReasonIgnoreCatchAll
 	}
 	return false, ""
 }

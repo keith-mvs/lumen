@@ -2733,3 +2733,93 @@ func TestIndexerCache_GetOrCreate_InvalidGitMarkerBelowExcludedRepo(t *testing.T
 		t.Errorf("getOrCreate must not embed anything, embedded %d texts", n)
 	}
 }
+
+// Regression (F-02): when a non-Git parent that owns an index becomes
+// excluded by a .lumenignore catch-all, requests for its descendants must be
+// refused rather than falling back to a fresh child index below the
+// exclusion. The decision must not depend on in-memory cache state.
+func TestIndexerCache_GetOrCreate_RefusesDescendantOfExcludedParentIndex(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	parent := t.TempDir()
+	child := filepath.Join(parent, "child")
+	if err := os.Mkdir(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(child, "secret.go"), []byte("package secret\n\nfunc Secret() string { return \"excluded\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	emb := &countingEmbedder{}
+	cfg := newTestConfigService(t, 512)
+	newCache := func() *indexerCache {
+		return &indexerCache{embedder: emb, cfg: cfg, log: discardLog}
+	}
+
+	warm := newCache()
+	parentIdx, _, _, err := warm.getOrCreate(parent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = parentIdx.Close() })
+	if err := os.WriteFile(filepath.Join(parent, ".lumenignore"), []byte("**\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Cold cache with the parent database retained on disk, as after an MCP
+	// server restart.
+	cold := newCache()
+
+	for _, tc := range []struct {
+		name  string
+		cache *indexerCache
+	}{
+		{"warm cache", warm},
+		{"cold cache", cold},
+	} {
+		for _, preferred := range []string{"", parent, child} {
+			t.Run(tc.name+"/preferred="+filepath.Base(preferred), func(t *testing.T) {
+				idx, root, _, err := tc.cache.getOrCreate(child, preferred)
+				if idx != nil {
+					t.Cleanup(func() { _ = idx.Close() })
+				}
+				if !errors.Is(err, errRootUnindexable) {
+					t.Fatalf("descendant of excluded parent index: got root %q, error %v, want errRootUnindexable", root, err)
+				}
+				if root != parent {
+					t.Errorf("refusal must name the excluded parent, got %q", root)
+				}
+			})
+		}
+	}
+	if _, err := os.Stat(warm.dbPath(child, warm.currentModel())); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("refused request must not create a child index database: %v", err)
+	}
+	for _, c := range []*indexerCache{warm, cold} {
+		c.mu.RLock()
+		_, cached := c.cacheGet(child, c.currentModel())
+		c.mu.RUnlock()
+		if cached {
+			t.Error("refused request must not be cached")
+		}
+	}
+
+	// The MCP handler degrades to an informative empty result without
+	// sending any content to the embedder.
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{}}
+	result, _, err := cold.handleSemanticSearch(context.Background(), req, SemanticSearchInput{Cwd: parent, Path: child, Query: "secret", Limit: 3})
+	if err != nil {
+		t.Fatalf("handleSemanticSearch: %v", err)
+	}
+	if text, ok := result.Content[0].(*mcp.TextContent); !ok || !strings.Contains(text.Text, "No results") {
+		t.Errorf("unexpected search result: %#v", result.Content[0])
+	}
+	if n := emb.embedded(); n != 0 {
+		t.Errorf("excluded content reached the embedder: %d texts", n)
+	}
+
+	// Removing the catch-all restores the shared parent index.
+	if err := os.Remove(filepath.Join(parent, ".lumenignore")); err != nil {
+		t.Fatal(err)
+	}
+	if got, root, _, err := warm.getOrCreate(child, ""); got != parentIdx || root != parent || err != nil {
+		t.Errorf("after removing catch-all: indexer %p (want %p), root %q, error %v", got, parentIdx, root, err)
+	}
+}
