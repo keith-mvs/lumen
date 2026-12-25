@@ -24,6 +24,12 @@ import (
 const initializeResponse = `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"mock-lumen","version":"0.0.0"}}}`
 
 func main() {
+	if len(os.Args) != 2 || os.Args[1] != "stdio" {
+		fmt.Fprintln(os.Stderr, "mock_mcp_server: expected only the stdio argument")
+		os.Exit(1)
+	}
+	// Distinguish cached and newly installed copies without changing MCP stdout.
+	fmt.Fprintln(os.Stderr, "mock executable:", os.Args[0])
 	reader := bufio.NewReader(os.Stdin)
 	line, err := reader.ReadString('\n')
 	if err != nil && line == "" {

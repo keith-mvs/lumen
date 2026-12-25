@@ -125,12 +125,12 @@ if not defined BINARY (
 
     if "!LATEST_TAG!"=="" (
       echo Error: could not resolve latest release from GitHub API >&2
-      exit /b 1
+      goto release_error
     )
     echo !LATEST_TAG!| findstr /r "^v[0-9][0-9A-Za-z.+-]*$" >nul 2>&1
     if errorlevel 1 (
       echo Error: resolved tag "!LATEST_TAG!" does not look like a version >&2
-      exit /b 1
+      goto release_error
     )
 
     echo Falling back to !LATEST_TAG!... >&2
@@ -143,7 +143,7 @@ if not defined BINARY (
       call :download "!URL!" "!BINARY!"
       if errorlevel 1 (
         echo Error: fallback download also failed >&2
-        exit /b 1
+        goto release_error
       )
     )
     call :remember_fallback "!VERSION!"
@@ -153,6 +153,10 @@ if not defined BINARY (
 :launch
 "%BINARY%" %*
 exit /b %ERRORLEVEL%
+
+:release_error
+:: Exit outside the nested block so a direct cmd /c caller sees the failure.
+exit /b 1
 
 :download
 set "DOWNLOAD_TMP=%~2.!RANDOM!.!RANDOM!.tmp"
