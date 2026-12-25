@@ -423,6 +423,70 @@ func TestIndexerCache_GetOrCreate_RefusesNewCatchAllOnCachedRoot(t *testing.T) {
 	}
 }
 
+func TestIndexerCache_GetOrCreate_ReselectsStaleAlias(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	parent := t.TempDir()
+	child := filepath.Join(parent, "child")
+	if err := os.Mkdir(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ic := &indexerCache{embedder: &stubEmbedder{}, cfg: newTestConfigService(t, 512), log: discardLog}
+	t.Cleanup(ic.Close)
+	owner, _, _, err := ic.getOrCreate(parent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx, root, _, err := ic.getOrCreate(child, parent); err != nil || idx != owner || root != parent {
+		t.Fatalf("prime alias: indexer %p, root %q, error %v", idx, root, err)
+	}
+
+	// The child now has its own Git boundary, so the old parent's exclusion
+	// invalidates the alias without excluding the requested directory.
+	runGit(t, child, "init")
+	if err := os.WriteFile(filepath.Join(parent, ".lumenignore"), []byte("**\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, root, _, err := ic.getOrCreate(child, parent)
+	if err != nil || got == nil || got == owner || root != child {
+		t.Fatalf("reselect child: indexer %p, root %q, error %v", got, root, err)
+	}
+	if idx, root, _, err := ic.getOrCreate(child, ""); err != nil || idx != got || root != child {
+		t.Errorf("cached child: indexer %p, root %q, error %v", idx, root, err)
+	}
+	if _, err := owner.Status(parent); err != nil {
+		t.Errorf("shared parent indexer must remain open: %v", err)
+	}
+}
+
+func TestIndexerCache_GetOrCreate_RefusesExcludedPreferredAncestor(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	project := t.TempDir()
+	parent := t.TempDir()
+	preferred := filepath.Join(parent, "preferred")
+	if err := os.Mkdir(preferred, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ic := &indexerCache{embedder: &stubEmbedder{}, cfg: newTestConfigService(t, 512), log: discardLog}
+	t.Cleanup(ic.Close)
+	if _, _, _, err := ic.getOrCreate(preferred, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, root, _, err := ic.getOrCreate(project, preferred); err != nil || root != preferred {
+		t.Fatalf("prime alias: root %q, error %v", root, err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, ".lumenignore"), []byte("**\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Reselection still picks the preferred index. Its ancestor must be
+	// reported, and neither cache key may retain the invalid alias.
+	if idx, root, _, err := ic.getOrCreate(project, preferred); idx != nil || root != parent || !errors.Is(err, errRootUnindexable) {
+		t.Fatalf("excluded preferred scope: indexer %p, root %q, error %v", idx, root, err)
+	}
+	if _, ok := ic.cacheGet(project, ic.currentModel()); ok {
+		t.Error("stale alias survived failed reselection")
+	}
+}
+
 func TestIndexerCache_GetOrCreate_SkipsExistingHomeIndex(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -2668,8 +2732,8 @@ func gitMarkerFixtures(t *testing.T, repo string) map[string]struct {
 // the enclosing repository is bypassed.
 func TestCheckIndexScope_InvalidGitMarkersDoNotShadowExcludedRepo(t *testing.T) {
 	repo := newExcludedRepo(t)
-	if err := checkIndexScope(repo); !errors.Is(err, errRootUnindexable) {
-		t.Fatalf("excluded repo root: got %v, want errRootUnindexable", err)
+	if refused, err := checkIndexScope(repo); refused != repo || !errors.Is(err, errRootUnindexable) {
+		t.Fatalf("excluded repo: got root %q, error %v, want %q and errRootUnindexable", refused, err, repo)
 	}
 	for name, fx := range gitMarkerFixtures(t, repo) {
 		t.Run(name, func(t *testing.T) {
@@ -2678,12 +2742,12 @@ func TestCheckIndexScope_InvalidGitMarkersDoNotShadowExcludedRepo(t *testing.T) 
 				t.Fatal(err)
 			}
 			fx.setup(t, dir)
-			err := checkIndexScope(dir)
+			refused, err := checkIndexScope(dir)
 			if fx.boundary && err != nil {
 				t.Errorf("valid boundary %q must isolate from the excluded repo, got %v", dir, err)
 			}
-			if !fx.boundary && !errors.Is(err, errRootUnindexable) {
-				t.Errorf("invalid marker %q must not shadow the excluded repo, got %v", dir, err)
+			if !fx.boundary && (refused != repo || !errors.Is(err, errRootUnindexable)) {
+				t.Errorf("invalid marker %q must not shadow the excluded repo, got root %q, error %v", dir, refused, err)
 			}
 		})
 	}

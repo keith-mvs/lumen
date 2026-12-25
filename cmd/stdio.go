@@ -491,36 +491,34 @@ func isExcludedSubtree(dir string) bool {
 	return unindexable && reason == merkle.RootReasonIgnoreCatchAll
 }
 
-// checkIndexScope checks the directory and its current Git worktree root.
+// checkIndexScope returns the directory responsible for a refusal, which
+// may be an ancestor of the requested or selected root.
 // Validate .git markers structurally so cached requests see Git boundaries
 // created after the first lookup without launching a Git subprocess on every
 // request, while a stray or broken marker (empty .git directory, malformed or
 // dangling gitfile) cannot stop the walk before the enclosing repository's
 // exclusion is applied.
-func checkIndexScope(root string) error {
+func checkIndexScope(root string) (string, error) {
 	if err := checkIndexRoot(root); err != nil {
-		return err
+		return root, err
 	}
 	path, err := filepath.Abs(root)
 	if err != nil {
-		return fmt.Errorf("resolve index root: %w", err)
+		return root, fmt.Errorf("resolve index root: %w", err)
 	}
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
 	for {
-		if isExcludedSubtree(path) {
-			return checkIndexRoot(path)
-		}
-		if git.IsValidGitRoot(path) {
-			if path != root {
-				return checkIndexRoot(path)
+		if git.IsValidGitRoot(path) || isExcludedSubtree(path) {
+			if err := checkIndexRoot(path); err != nil {
+				return path, err
 			}
-			return nil
+			return "", nil
 		}
 		parent := filepath.Dir(path)
 		if parent == path {
-			return nil
+			return "", nil
 		}
 		path = parent
 	}
@@ -544,27 +542,24 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 	// Validate the request before selecting or reusing an index. An explicit
 	// working directory can point at a different repository, and the user's
 	// repository may have changed since an alias was cached.
-	if err := checkIndexScope(projectPath); err != nil {
-		return nil, projectPath, "", err
+	if refused, err := checkIndexScope(projectPath); err != nil {
+		return nil, refused, "", err
 	}
 
 	// Fast path: read lock for already-cached indexers.
 	ic.mu.RLock()
-	if ic.cache != nil {
-		if entry, ok := ic.cacheGet(projectPath, modelName); ok {
-			ic.mu.RUnlock()
-			if err := checkIndexScope(entry.effectiveRoot); err != nil {
-				return nil, entry.effectiveRoot, "", err
-			}
+	cached, ok := ic.cacheGet(projectPath, modelName)
+	ic.mu.RUnlock()
+	if ok {
+		if _, err := checkIndexScope(cached.effectiveRoot); err == nil {
 			ic.logger().Debug("indexer cache hit",
 				"project_path", projectPath,
-				"effective_root", entry.effectiveRoot,
+				"effective_root", cached.effectiveRoot,
 				"model", modelName,
 			)
-			return entry.idx, entry.effectiveRoot, "", nil
+			return cached.idx, cached.effectiveRoot, "", nil
 		}
 	}
-	ic.mu.RUnlock()
 
 	// Slow path: acquire write lock to create.
 	ic.mu.Lock()
@@ -575,10 +570,20 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 	}
 	// Double-check: another goroutine may have created it while we waited.
 	if entry, ok := ic.cacheGet(projectPath, modelName); ok {
-		if err := checkIndexScope(entry.effectiveRoot); err != nil {
-			return nil, entry.effectiveRoot, "", err
+		refused, err := checkIndexScope(entry.effectiveRoot)
+		if err == nil {
+			return entry.idx, entry.effectiveRoot, "", nil
 		}
-		return entry.idx, entry.effectiveRoot, "", nil
+		if entry.effectiveRoot == projectPath || !errors.Is(err, errRootUnindexable) {
+			return nil, refused, "", err
+		}
+		// A new Git boundary can leave the request valid but its old parent
+		// excluded. Drop only this alias and select as on a cache miss. The
+		// owner and other aliases still share the indexer.
+		delete(ic.cache, cacheKey(projectPath, modelName))
+		if ic.cache[projectPath] == entry {
+			delete(ic.cache, projectPath)
+		}
 	}
 
 	// Determine the effective root: prefer explicit root, then walk up.
@@ -609,8 +614,8 @@ func (ic *indexerCache) getOrCreate(projectPath string, preferredRoot string, mo
 		effectiveRoot = ic.findEffectiveRoot(projectPath, modelName)
 	}
 
-	if err := checkIndexScope(effectiveRoot); err != nil {
-		return nil, effectiveRoot, "", err
+	if refused, err := checkIndexScope(effectiveRoot); err != nil {
+		return nil, refused, "", err
 	}
 
 	// If a parent index is already cached, alias and return.
