@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -335,5 +336,148 @@ func run(t *testing.T, dir string, name string, args ...string) {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s %v failed: %v\n%s", name, args, err, out)
+	}
+}
+
+func TestIsValidGitRoot(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+
+	// A real repository with a commit, so linked worktrees can be added.
+	repo := t.TempDir()
+	run(t, repo, "git", "init")
+	run(t, repo, "git", "commit", "--allow-empty", "-m", "init")
+
+	// A linked worktree created by Git: .git is a file with an absolute
+	// gitdir reference to <repo>/.git/worktrees/<name>.
+	worktree := filepath.Join(t.TempDir(), "wt")
+	run(t, repo, "git", "worktree", "add", "--detach", worktree)
+	worktreeGitFile, err := os.ReadFile(filepath.Join(worktree, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitdir := strings.TrimSpace(strings.TrimPrefix(string(worktreeGitFile), "gitdir:"))
+	if !filepath.IsAbs(gitdir) {
+		t.Fatalf("git wrote a relative gitdir %q; expected absolute", gitdir)
+	}
+
+	writeGitFile := func(t *testing.T, dir, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		name  string
+		setup func(t *testing.T) string
+		want  bool
+	}{
+		{"no marker", func(t *testing.T) string { return t.TempDir() }, false},
+		{"empty .git directory", func(t *testing.T) string {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		}, false},
+		{".git directory without objects and refs", func(t *testing.T) string {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		}, false},
+		{"malformed .git file", func(t *testing.T) string {
+			dir := t.TempDir()
+			writeGitFile(t, dir, "this is not a gitfile\n")
+			return dir
+		}, false},
+		{"empty .git file", func(t *testing.T) string {
+			dir := t.TempDir()
+			writeGitFile(t, dir, "")
+			return dir
+		}, false},
+		{"gitdir without path", func(t *testing.T) string {
+			dir := t.TempDir()
+			writeGitFile(t, dir, "gitdir: \n")
+			return dir
+		}, false},
+		{"missing gitdir target", func(t *testing.T) string {
+			dir := t.TempDir()
+			writeGitFile(t, dir, "gitdir: "+filepath.Join(dir, "does-not-exist")+"\n")
+			return dir
+		}, false},
+		{"gitdir target is a file", func(t *testing.T) string {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "target")
+			if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			writeGitFile(t, dir, "gitdir: "+target+"\n")
+			return dir
+		}, false},
+		{"gitdir target is not a repository", func(t *testing.T) string {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "target")
+			if err := os.Mkdir(target, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeGitFile(t, dir, "gitdir: "+target+"\n")
+			return dir
+		}, false},
+		{"dangling .git symlink", func(t *testing.T) string {
+			dir := t.TempDir()
+			if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, ".git")); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			return dir
+		}, false},
+		{"initialized repository", func(t *testing.T) string { return repo }, true},
+		{"nested repository", func(t *testing.T) string {
+			nested := filepath.Join(repo, "nested")
+			if err := os.Mkdir(nested, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			run(t, nested, "git", "init")
+			return nested
+		}, true},
+		{"linked worktree with absolute gitdir", func(t *testing.T) string { return worktree }, true},
+		{"linked worktree with relative gitdir", func(t *testing.T) string {
+			dir := filepath.Join(filepath.Dir(worktree), "wt-relative")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			rel, err := filepath.Rel(dir, gitdir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeGitFile(t, dir, "gitdir: "+rel+"\n")
+			return dir
+		}, true},
+		{"gitdir without trailing newline", func(t *testing.T) string {
+			dir := t.TempDir()
+			writeGitFile(t, dir, "gitdir: "+gitdir)
+			return dir
+		}, true},
+		{".git symlink to a repository directory", func(t *testing.T) string {
+			dir := t.TempDir()
+			if err := os.Symlink(filepath.Join(repo, ".git"), filepath.Join(dir, ".git")); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			return dir
+		}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := tc.setup(t)
+			if got := IsValidGitRoot(dir); got != tc.want {
+				t.Errorf("IsValidGitRoot(%q) = %v, want %v", dir, got, tc.want)
+			}
+		})
 	}
 }

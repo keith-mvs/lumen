@@ -471,8 +471,11 @@ func checkIndexRoot(root string) error {
 }
 
 // checkIndexScope checks the directory and its current Git worktree root.
-// Use .git markers so cached requests see Git boundaries created after the
-// first lookup without launching a Git subprocess on every request.
+// Validate .git markers structurally so cached requests see Git boundaries
+// created after the first lookup without launching a Git subprocess on every
+// request, while a stray or broken marker (empty .git directory, malformed or
+// dangling gitfile) cannot stop the walk before the enclosing repository's
+// exclusion is applied.
 func checkIndexScope(root string) error {
 	if err := checkIndexRoot(root); err != nil {
 		return err
@@ -485,7 +488,7 @@ func checkIndexScope(root string) error {
 		path = resolved
 	}
 	for {
-		if git.IsGitRoot(path) {
+		if git.IsValidGitRoot(path) {
 			if path != root {
 				return checkIndexRoot(path)
 			}

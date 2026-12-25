@@ -122,6 +122,106 @@ func IsGitRoot(path string) bool {
 	return err == nil
 }
 
+// gitFileMaxSize bounds how much of a .git file (or a commondir file) is read.
+// It matches Git's own limit for gitfiles (PATH_MAX * 4) so oversized or
+// binary files named .git are rejected without being read in full.
+const gitFileMaxSize = 4 * 4096
+
+// IsValidGitRoot reports whether path is the root of a usable Git working
+// tree, without running Git. It accepts a .git directory that is a repository
+// (HEAD, objects/ and refs/), and a .git file whose "gitdir:" target, absolute
+// or relative to path, is such a repository or a linked-worktree directory
+// (HEAD plus a commondir that holds objects/ and refs/). Unlike IsGitRoot it
+// rejects empty .git directories, malformed gitfiles, missing or
+// non-repository gitdir targets and dangling symlinks, so a stray marker cannot
+// pose as a repository boundary. The check is structural and bounded (a
+// handful of stat calls and at most two small reads); it mirrors the layout
+// rules of Git's is_git_directory but does not reproduce Git's full discovery
+// semantics, such as GIT_DIR or GIT_OBJECT_DIRECTORY overrides.
+func IsValidGitRoot(path string) bool {
+	marker := filepath.Join(path, ".git")
+	info, err := os.Stat(marker) // follows symlinks; a dangling link fails here
+	if err != nil {
+		return false
+	}
+	if info.IsDir() {
+		return isGitDir(marker)
+	}
+	if !info.Mode().IsRegular() {
+		return false
+	}
+	gitdir, ok := readGitFile(marker, path)
+	if !ok {
+		return false
+	}
+	return isGitDir(gitdir)
+}
+
+// readGitFile parses a gitfile ("gitdir: <path>") at marker and returns the
+// referenced directory, resolving a relative reference against base.
+func readGitFile(marker, base string) (string, bool) {
+	data, ok := readSmallFile(marker)
+	if !ok {
+		return "", false
+	}
+	target, ok := strings.CutPrefix(data, "gitdir: ")
+	if !ok {
+		return "", false
+	}
+	target = strings.TrimRight(target, "\r\n")
+	if target == "" || strings.ContainsAny(target, "\r\n") {
+		return "", false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(base, target)
+	}
+	return filepath.Clean(target), true
+}
+
+// isGitDir mirrors the structural part of Git's is_git_directory: dir must
+// hold a HEAD file, and the common directory (dir itself, or the directory
+// named by dir/commondir for linked worktrees) must hold objects/ and refs/.
+func isGitDir(dir string) bool {
+	if !isNonEmptyFile(filepath.Join(dir, "HEAD")) {
+		return false
+	}
+	common := dir
+	if data, ok := readSmallFile(filepath.Join(dir, "commondir")); ok {
+		data = strings.TrimRight(data, "\r\n")
+		if data == "" {
+			return false
+		}
+		if !filepath.IsAbs(data) {
+			data = filepath.Join(dir, data)
+		}
+		common = data
+	}
+	return isDir(filepath.Join(common, "objects")) && isDir(filepath.Join(common, "refs"))
+}
+
+// readSmallFile reads a regular file of at most gitFileMaxSize bytes.
+func readSmallFile(path string) (string, bool) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > gitFileMaxSize {
+		return "", false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	return string(data), true
+}
+
+func isNonEmptyFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
 // DiscoverNestedGitRepos walks rootPath and returns absolute paths of all
 // nested directories that are git repo roots. It stops descending into
 // discovered repos. Returns nil if rootPath is itself a git root or contains

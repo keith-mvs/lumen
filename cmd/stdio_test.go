@@ -562,27 +562,40 @@ func TestIndexerCache_GetOrCreate_CacheHitDoesNotRunGit(t *testing.T) {
 	if os.PathSeparator == '\\' {
 		t.Skip("uses a POSIX Git shim")
 	}
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	project := t.TempDir()
-	ic := &indexerCache{embedder: &stubEmbedder{}, cfg: newTestConfigService(t, 512), log: discardLog}
-	idx, _, _, err := ic.getOrCreate(project, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = idx.Close() })
+	for _, tc := range []struct {
+		name string
+		init bool
+	}{
+		{"plain directory", false},
+		{"git repository", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_DATA_HOME", t.TempDir())
+			project := t.TempDir()
+			if tc.init {
+				runGit(t, project, "init")
+			}
+			ic := &indexerCache{embedder: &stubEmbedder{}, cfg: newTestConfigService(t, 512), log: discardLog}
+			idx, _, _, err := ic.getOrCreate(project, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = idx.Close() })
 
-	bin := t.TempDir()
-	marker := filepath.Join(bin, "git-called")
-	t.Setenv("LUMEN_TEST_GIT_MARKER", marker)
-	t.Setenv("PATH", bin)
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nprintf called > \"$LUMEN_TEST_GIT_MARKER\"\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if got, _, _, err := ic.getOrCreate(project, ""); got != idx || err != nil {
-		t.Fatalf("cache hit: indexer %p, want %p, error %v", got, idx, err)
-	}
-	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("cache hit should not invoke Git: marker stat returned %v", err)
+			bin := t.TempDir()
+			marker := filepath.Join(bin, "git-called")
+			t.Setenv("LUMEN_TEST_GIT_MARKER", marker)
+			t.Setenv("PATH", bin)
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nprintf called > \"$LUMEN_TEST_GIT_MARKER\"\nexit 1\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if got, _, _, err := ic.getOrCreate(project, ""); got != idx || err != nil {
+				t.Fatalf("cache hit: indexer %p, want %p, error %v", got, idx, err)
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("cache hit should not invoke Git: marker stat returned %v", err)
+			}
+		})
 	}
 }
 
@@ -2539,5 +2552,184 @@ func TestStaleIndexWarning_NoBrittleToolCallCount(t *testing.T) {
 	}
 	if !strings.Contains(staleIndexWarning, "grep") {
 		t.Fatal("staleIndexWarning should point the LLM at concrete fallback tools (grep/glob/find)")
+	}
+}
+
+// countingEmbedder records how many texts reach the embedding boundary so
+// tests can prove that excluded content is never embedded.
+type countingEmbedder struct {
+	stubEmbedder
+	mu    sync.Mutex
+	texts int
+}
+
+func (c *countingEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	c.mu.Lock()
+	c.texts += len(texts)
+	c.mu.Unlock()
+	return c.stubEmbedder.Embed(ctx, texts)
+}
+
+func (c *countingEmbedder) embedded() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.texts
+}
+
+// newExcludedRepo creates a Git repository with one commit and a .lumenignore
+// catch-all, i.e. a repository Lumen must refuse to index.
+func newExcludedRepo(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	repo := t.TempDir()
+	runGit(t, repo, "init")
+	runGit(t, repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init")
+	if err := os.WriteFile(filepath.Join(repo, ".lumenignore"), []byte("**\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return repo
+}
+
+// gitMarkerFixtures returns, keyed by name, functions that create a directory
+// below repo carrying the given .git marker and report whether that marker
+// establishes a repository boundary of its own.
+func gitMarkerFixtures(t *testing.T, repo string) map[string]struct {
+	setup    func(t *testing.T, dir string)
+	boundary bool
+} {
+	t.Helper()
+	writeGitFile := func(t *testing.T, dir, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type fixture = struct {
+		setup    func(t *testing.T, dir string)
+		boundary bool
+	}
+	return map[string]fixture{
+		"no marker": {func(*testing.T, string) {}, false},
+		"empty .git directory": {func(t *testing.T, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		"malformed .git file": {func(t *testing.T, dir string) {
+			writeGitFile(t, dir, "not a gitfile\n")
+		}, false},
+		"missing gitdir target": {func(t *testing.T, dir string) {
+			writeGitFile(t, dir, "gitdir: "+filepath.Join(dir, "missing")+"\n")
+		}, false},
+		"gitdir target is not a repository": {func(t *testing.T, dir string) {
+			target := filepath.Join(dir, "target")
+			if err := os.Mkdir(target, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeGitFile(t, dir, "gitdir: "+target+"\n")
+		}, false},
+		"dangling .git symlink": {func(t *testing.T, dir string) {
+			if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, ".git")); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+		}, false},
+		"nested repository": {func(t *testing.T, dir string) {
+			runGit(t, dir, "init")
+		}, true},
+		"linked worktree": {func(t *testing.T, dir string) {
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+			runGit(t, repo, "worktree", "add", "--detach", dir)
+		}, true},
+		"linked worktree with relative gitdir": {func(t *testing.T, dir string) {
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+			runGit(t, repo, "worktree", "add", "--detach", dir)
+			data, err := os.ReadFile(filepath.Join(dir, ".git"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			gitdir := strings.TrimSpace(strings.TrimPrefix(string(data), "gitdir:"))
+			rel, err := filepath.Rel(dir, gitdir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeGitFile(t, dir, "gitdir: "+rel+"\n")
+		}, true},
+	}
+}
+
+// Regression (F-01): a .git marker that is not a valid repository or linked
+// worktree must not stop the scope walk, otherwise the catch-all exclusion of
+// the enclosing repository is bypassed.
+func TestCheckIndexScope_InvalidGitMarkersDoNotShadowExcludedRepo(t *testing.T) {
+	repo := newExcludedRepo(t)
+	if err := checkIndexScope(repo); !errors.Is(err, errRootUnindexable) {
+		t.Fatalf("excluded repo root: got %v, want errRootUnindexable", err)
+	}
+	for name, fx := range gitMarkerFixtures(t, repo) {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(repo, "sub", strings.ReplaceAll(name, " ", "-"))
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			fx.setup(t, dir)
+			err := checkIndexScope(dir)
+			if fx.boundary && err != nil {
+				t.Errorf("valid boundary %q must isolate from the excluded repo, got %v", dir, err)
+			}
+			if !fx.boundary && !errors.Is(err, errRootUnindexable) {
+				t.Errorf("invalid marker %q must not shadow the excluded repo, got %v", dir, err)
+			}
+		})
+	}
+}
+
+func TestIndexerCache_GetOrCreate_InvalidGitMarkerBelowExcludedRepo(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	repo := newExcludedRepo(t)
+	emb := &countingEmbedder{}
+	ic := &indexerCache{embedder: emb, cfg: newTestConfigService(t, 512), log: discardLog}
+	for name, fx := range gitMarkerFixtures(t, repo) {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(repo, "sub", strings.ReplaceAll(name, " ", "-"))
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			fx.setup(t, dir)
+			if err := os.WriteFile(filepath.Join(dir, "secret.go"), []byte("package secret\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for _, preferred := range []string{"", repo, dir} {
+				idx, root, _, err := ic.getOrCreate(dir, preferred)
+				if idx != nil {
+					t.Cleanup(func() { _ = idx.Close() })
+				}
+				switch {
+				case fx.boundary && (err != nil || root != dir):
+					t.Errorf("preferred=%q: valid boundary must get its own index, got root %q, error %v", preferred, root, err)
+				case !fx.boundary && !errors.Is(err, errRootUnindexable):
+					t.Errorf("preferred=%q: invalid marker must not escape the excluded repo, got root %q, error %v", preferred, root, err)
+				}
+			}
+			// Database absence is not asserted here: every path inside the
+			// repository, linked worktrees included, maps to the repository's
+			// shared collection, which the boundary cases legitimately create.
+			if !fx.boundary {
+				ic.mu.RLock()
+				_, cached := ic.cacheGet(dir, ic.currentModel())
+				ic.mu.RUnlock()
+				if cached {
+					t.Error("refused request must not be cached")
+				}
+			}
+		})
+	}
+	if n := emb.embedded(); n != 0 {
+		t.Errorf("getOrCreate must not embed anything, embedded %d texts", n)
 	}
 }
