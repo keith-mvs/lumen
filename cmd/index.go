@@ -29,7 +29,6 @@ import (
 	"github.com/ory/lumen/internal/git"
 	"github.com/ory/lumen/internal/index"
 	"github.com/ory/lumen/internal/indexlock"
-	"github.com/ory/lumen/internal/merkle"
 	"github.com/ory/lumen/internal/tui"
 	"github.com/spf13/cobra"
 )
@@ -54,13 +53,8 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("resolve path: %w", err)
 	}
 
-	// Refuse roots that have declared themselves un-indexable — either via a
-	// .lumenignore catch-all (e.g. $HOME with `**`) or via the hardcoded
-	// refusal list. Without this, the indexer would walk the entire tree,
-	// ignore every file, produce an empty index, and on macOS trigger TCC
-	// prompts for protected folders along the way.
-	if unindexable, reason := merkle.IsRootUnindexable(projectPath); unindexable {
-		return fmt.Errorf("refusing to index %s: %s", projectPath, reason)
+	if _, err := checkIndexScope(projectPath); err != nil {
+		return fmt.Errorf("refusing to index: %w", err)
 	}
 
 	logger, logFile := newDebugLogger()
@@ -87,18 +81,20 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		projectPath = ancestor
 	}
 
-	// Re-check after normalization: git.RepoRoot can resolve upward to an
-	// un-indexable root (e.g. a git repo rooted at $HOME) and bypass the
-	// pre-normalization guard. findAncestorIndex already filters, but the git
-	// path does not.
-	if unindexable, reason := merkle.IsRootUnindexable(projectPath); unindexable {
-		return fmt.Errorf("refusing to index %s: %s", projectPath, reason)
+	// The effective root can have its own refusal, such as a Git repository
+	// rooted at the user's home directory.
+	if _, err := checkIndexScope(projectPath); err != nil {
+		return fmt.Errorf("refusing to index: %w", err)
 	}
 
 	// When the project directory is not a git repo, discover nested git repos
 	// and index each one separately before indexing the parent (which will
 	// only contain "loose" files not belonging to any nested repo).
 	for _, repo := range git.DiscoverNestedGitRepos(projectPath) {
+		if _, err := checkIndexScope(repo); err != nil {
+			logger.Debug("skipping excluded nested repo", "repo", repo, "err", err)
+			continue
+		}
 		p := tui.NewProgress(os.Stderr)
 		p.Info(fmt.Sprintf("Indexing nested repo %s", repo))
 		stats, elapsed, skipped, err := runIndexer(cmd, cfg, emb, repo, p, logger)

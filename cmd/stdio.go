@@ -159,14 +159,6 @@ var (
 	}
 )
 
-// errRootUnindexable is returned by getOrCreate when the resolved index root is
-// one Lumen must never index — the user's home directory, a filesystem/system
-// root, or a directory whose .lumenignore declares everything ignored (see
-// merkle.IsRootUnindexable). Handlers detect it with errors.Is and degrade
-// gracefully (a no-results answer steering to grep) instead of surfacing a tool
-// error that looks like a malfunction.
-var errRootUnindexable = errors.New("root is not indexable")
-
 type cacheEntry struct {
 	idx           *index.Indexer
 	effectiveRoot string
@@ -411,7 +403,7 @@ func (ic *indexerCache) findEffectiveRoot(path string, model ...string) string {
 			// subtree below it from a fresh descendant index. Home and system
 			// roots are skipped instead; that refusal applies only to the
 			// directory itself, and projects below it stay indexable.
-			if checkIndexRoot(candidate) == nil || isExcludedSubtree(candidate) {
+			if checkIndexRoot(candidate) == nil || merkle.HasRootIgnoreCatchAll(candidate) {
 				return candidate
 			}
 		}
@@ -463,65 +455,6 @@ func (ic *indexerCache) hasIndex(projectPath string, model ...string) bool {
 	}
 	_, err := os.Stat(ic.dbPath(projectPath, modelName))
 	return err == nil
-}
-
-// checkIndexRoot applies the CLI root policy to the actual directory, including
-// relative MCP paths and roots previously accepted by the cache.
-func checkIndexRoot(root string) error {
-	absoluteRoot, err := filepath.Abs(root)
-	if err != nil {
-		return fmt.Errorf("resolve index root: %w", err)
-	}
-	if unindexable, reason := merkle.IsRootUnindexable(absoluteRoot); unindexable {
-		return fmt.Errorf("%w: %s (%s)", errRootUnindexable, absoluteRoot, reason)
-	}
-	return nil
-}
-
-// isExcludedSubtree reports whether dir carries a .lumenignore catch-all,
-// which excludes the directory together with everything beneath it. Unlike
-// the home and system-root refusals it is not limited to dir becoming an
-// index root itself.
-func isExcludedSubtree(dir string) bool {
-	absoluteDir, err := filepath.Abs(dir)
-	if err != nil {
-		return false
-	}
-	unindexable, reason := merkle.IsRootUnindexable(absoluteDir)
-	return unindexable && reason == merkle.RootReasonIgnoreCatchAll
-}
-
-// checkIndexScope returns the directory responsible for a refusal, which
-// may be an ancestor of the requested or selected root.
-// Validate .git markers structurally so cached requests see Git boundaries
-// created after the first lookup without launching a Git subprocess on every
-// request, while a stray or broken marker (empty .git directory, malformed or
-// dangling gitfile) cannot stop the walk before the enclosing repository's
-// exclusion is applied.
-func checkIndexScope(root string) (string, error) {
-	if err := checkIndexRoot(root); err != nil {
-		return root, err
-	}
-	path, err := filepath.Abs(root)
-	if err != nil {
-		return root, fmt.Errorf("resolve index root: %w", err)
-	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
-	for {
-		if git.IsValidGitRoot(path) || isExcludedSubtree(path) {
-			if err := checkIndexRoot(path); err != nil {
-				return path, err
-			}
-			return "", nil
-		}
-		parent := filepath.Dir(path)
-		if parent == path {
-			return "", nil
-		}
-		path = parent
-	}
 }
 
 // getOrCreate returns an existing Indexer for the given project path (or a

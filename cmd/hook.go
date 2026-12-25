@@ -138,6 +138,10 @@ func mcpToolReference(pluginName, mcpName, toolName string) string {
 }
 
 func generateSessionContextInternalWithDirective(directive, cwd string, findDonor func(string, string) string, bgIndexer func(string)) string {
+	if _, err := checkIndexScope(cwd); err != nil {
+		return fmt.Sprintf("Lumen index unavailable: %v. Use filesystem search here.", err)
+	}
+
 	cfg, err := config.NewConfigService(config.DefaultConfigPath())
 	if err != nil {
 		return directive + " No index yet — auto-created on first call."
@@ -150,6 +154,9 @@ func generateSessionContextInternalWithDirective(directive, cwd string, findDono
 	// `lumen index` and the MCP handler use. For non-git directories, walk
 	// up to reuse an existing ancestor index.
 	if root, err := git.RepoRoot(cwd); err == nil {
+		if _, err := checkIndexScope(root); err != nil {
+			return fmt.Sprintf("Lumen index unavailable: %v. Use filesystem search here.", err)
+		}
 		cwd = root
 	} else if ancestor := findAncestorIndex(cwd, modelName); ancestor != "" {
 		cwd = ancestor

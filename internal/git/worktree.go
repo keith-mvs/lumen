@@ -18,6 +18,7 @@ package git
 
 import (
 	"context"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -135,7 +136,7 @@ const gitFileMaxSize = 4 * 4096
 // rejects empty .git directories, malformed gitfiles, missing or
 // non-repository gitdir targets and dangling symlinks, so a stray marker cannot
 // pose as a repository boundary. The check is structural and bounded (a
-// handful of stat calls and at most two small reads); it mirrors the layout
+// handful of stat calls and small reads); it mirrors the layout
 // rules of Git's is_git_directory but does not reproduce Git's full discovery
 // semantics, such as GIT_DIR or GIT_OBJECT_DIRECTORY overrides.
 func IsValidGitRoot(path string) bool {
@@ -179,10 +180,10 @@ func readGitFile(marker, base string) (string, bool) {
 }
 
 // isGitDir mirrors the structural part of Git's is_git_directory: dir must
-// hold a HEAD file, and the common directory (dir itself, or the directory
+// hold a valid HEAD, and the common directory (dir itself, or the directory
 // named by dir/commondir for linked worktrees) must hold objects/ and refs/.
 func isGitDir(dir string) bool {
-	if !isNonEmptyFile(filepath.Join(dir, "HEAD")) {
+	if !isValidHEAD(filepath.Join(dir, "HEAD")) {
 		return false
 	}
 	common := dir
@@ -212,9 +213,56 @@ func readSmallFile(path string) (string, bool) {
 	return string(data), true
 }
 
-func isNonEmptyFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+// isValidHEAD recognizes the on-disk forms accepted by Git discovery.
+func isValidHEAD(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		// Legacy Git repositories can point HEAD at a ref that does not
+		// exist yet, so validate the link target without following it.
+		target, err := os.Readlink(path)
+		return err == nil && isHEADRef(target)
+	}
+	if !info.Mode().IsRegular() {
+		return false
+	}
+
+	data, ok := readSmallFile(path)
+	if !ok {
+		return false
+	}
+	head := strings.TrimRight(data, "\r\n")
+	if ref, ok := strings.CutPrefix(head, "ref:"); ok {
+		return isHEADRef(strings.TrimLeft(ref, " \t\v\f\r\n"))
+	}
+
+	// Detached HEAD files contain a full SHA-1 or SHA-256 object ID.
+	if len(head) != 40 && len(head) != 64 {
+		return false
+	}
+	_, err = hex.DecodeString(head)
+	return err == nil
+}
+
+func isHEADRef(ref string) bool {
+	if !strings.HasPrefix(ref, "refs/") || strings.HasSuffix(ref, ".") ||
+		strings.Contains(ref, "..") || strings.Contains(ref, "@{") ||
+		strings.ContainsAny(ref, " ~^:?*[\\") {
+		return false
+	}
+	for _, c := range ref {
+		if c < ' ' || c == 0x7f {
+			return false
+		}
+	}
+	for component := range strings.SplitSeq(ref, "/") {
+		if component == "" || strings.HasPrefix(component, ".") || strings.HasSuffix(component, ".lock") {
+			return false
+		}
+	}
+	return true
 }
 
 func isDir(path string) bool {

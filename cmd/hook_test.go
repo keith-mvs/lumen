@@ -16,6 +16,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -560,6 +561,30 @@ func TestGenerateSessionContextInternal_NonGitUsesParentIndex(t *testing.T) {
 
 	if !strings.Contains(result, "index ready") {
 		t.Errorf("expected hook to walk up to parent index and find it, got: %s", result)
+	}
+}
+
+func TestIndexAndSessionStart_RefuseExcludedScope(t *testing.T) {
+	parent := resolvedTempDir(t)
+	project := filepath.Join(parent, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, ".lumenignore"), []byte("**\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runIndex(indexCmd, []string{project}); !errors.Is(err, errRootUnindexable) {
+		t.Errorf("runIndex: got %v, want errRootUnindexable", err)
+	}
+	content := generateSessionContextInternal(project,
+		func(_, _ string) string {
+			t.Fatal("excluded scope must not look for a donor index")
+			return ""
+		},
+		func(string) { t.Fatal("excluded scope must not start a background indexer") },
+	)
+	if !strings.Contains(content, parent) || !strings.Contains(content, ".lumenignore") {
+		t.Errorf("SessionStart: got %q, want the ancestor and its refusal reason", content)
 	}
 }
 

@@ -378,9 +378,18 @@ func IsRootUnindexable(dir string) (bool, string) {
 		}
 	}
 
+	if HasRootIgnoreCatchAll(dir) {
+		return true, RootReasonIgnoreCatchAll
+	}
+	return false, ""
+}
+
+// HasRootIgnoreCatchAll checks the ignore policy independently of the
+// home and system root restrictions.
+func HasRootIgnoreCatchAll(dir string) bool {
 	gi, err := ignore.CompileIgnoreFile(filepath.Join(dir, ".lumenignore"))
 	if err != nil || gi == nil {
-		return false, ""
+		return false
 	}
 	// Probe with both a root-level entry and a nested entry using long random
 	// sentinels that no realistic specific pattern would match. Patterns like
@@ -389,10 +398,7 @@ func IsRootUnindexable(dir string) (bool, string) {
 	// take as "ignores everything".
 	const probeRoot = "lumen-root-probe-X9F2K7M3"
 	const probeNested = "lumen-root-probe-X9F2K7M3/L8B4Q1P5R6N2"
-	if gi.MatchesPath(probeRoot) && gi.MatchesPath(probeNested) {
-		return true, RootReasonIgnoreCatchAll
-	}
-	return false, ""
+	return gi.MatchesPath(probeRoot) && gi.MatchesPath(probeNested)
 }
 
 // MakeSkipWithExtra is like MakeSkip but also skips directories whose relative

@@ -352,7 +352,7 @@ func TestIsValidGitRoot(t *testing.T) {
 	// A linked worktree created by Git: .git is a file with an absolute
 	// gitdir reference to <repo>/.git/worktrees/<name>.
 	worktree := filepath.Join(t.TempDir(), "wt")
-	run(t, repo, "git", "worktree", "add", "--detach", worktree)
+	run(t, repo, "git", "-c", "worktree.useRelativePaths=false", "worktree", "add", "--detach", worktree)
 	worktreeGitFile, err := os.ReadFile(filepath.Join(worktree, ".git"))
 	if err != nil {
 		t.Fatal(err)
@@ -477,6 +477,46 @@ func TestIsValidGitRoot(t *testing.T) {
 			dir := tc.setup(t)
 			if got := IsValidGitRoot(dir); got != tc.want {
 				t.Errorf("IsValidGitRoot(%q) = %v, want %v", dir, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsValidGitRoot_HEAD(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		link    bool
+		valid   bool
+	}{
+		{name: "malformed HEAD", content: "garbage\n"},
+		{name: "invalid symbolic ref", content: "ref: refs/../main\n"},
+		{name: "symbolic ref", content: "ref: refs/heads/main\n", valid: true},
+		{name: "detached SHA-1", content: strings.Repeat("a1", 20) + "\n", valid: true},
+		{name: "detached SHA-256", content: strings.Repeat("b2", 32) + "\n", valid: true},
+		{name: "invalid detached ID", content: strings.Repeat("g", 40) + "\n"},
+		{name: "symlink to unborn ref", content: "refs/heads/unborn", link: true, valid: true},
+		{name: "symlink outside refs", content: "../HEAD", link: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			gitDir := filepath.Join(root, ".git")
+			for _, dir := range []string{"objects", "refs"} {
+				if err := os.MkdirAll(filepath.Join(gitDir, dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			head := filepath.Join(gitDir, "HEAD")
+			if tc.link {
+				if err := os.Symlink(tc.content, head); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			} else if err := os.WriteFile(head, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := IsValidGitRoot(root); got != tc.valid {
+				t.Errorf("IsValidGitRoot with %q: got %v, want %v", tc.content, got, tc.valid)
 			}
 		})
 	}

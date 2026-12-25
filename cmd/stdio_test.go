@@ -391,7 +391,7 @@ func TestIndexerCache_GetOrCreate_RefusesRelativeHome(t *testing.T) {
 
 func TestIndexerCache_GetOrCreate_RefusesNewCatchAllOnCachedRoot(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	parent := t.TempDir()
+	parent := resolvedTempDir(t)
 	child := filepath.Join(parent, "child")
 	if err := os.Mkdir(child, 0o755); err != nil {
 		t.Fatal(err)
@@ -425,7 +425,7 @@ func TestIndexerCache_GetOrCreate_RefusesNewCatchAllOnCachedRoot(t *testing.T) {
 
 func TestIndexerCache_GetOrCreate_ReselectsStaleAlias(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	parent := t.TempDir()
+	parent := resolvedTempDir(t)
 	child := filepath.Join(parent, "child")
 	if err := os.Mkdir(child, 0o755); err != nil {
 		t.Fatal(err)
@@ -461,7 +461,7 @@ func TestIndexerCache_GetOrCreate_ReselectsStaleAlias(t *testing.T) {
 func TestIndexerCache_GetOrCreate_RefusesExcludedPreferredAncestor(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	project := t.TempDir()
-	parent := t.TempDir()
+	parent := resolvedTempDir(t)
 	preferred := filepath.Join(parent, "preferred")
 	if err := os.Mkdir(preferred, 0o755); err != nil {
 		t.Fatal(err)
@@ -484,6 +484,28 @@ func TestIndexerCache_GetOrCreate_RefusesExcludedPreferredAncestor(t *testing.T)
 	}
 	if _, ok := ic.cacheGet(project, ic.currentModel()); ok {
 		t.Error("stale alias survived failed reselection")
+	}
+}
+
+func TestCheckIndexScope_HomeCatchAll(t *testing.T) {
+	home := resolvedTempDir(t)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	project := filepath.Join(home, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if refused, err := checkIndexScope(project); err != nil {
+		t.Fatalf("home restriction alone: got refusal at %q: %v", refused, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(home, ".lumenignore"), []byte("**\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refused, err := checkIndexScope(project)
+	if refused != home || !errors.Is(err, errRootUnindexable) || !strings.Contains(err.Error(), ".lumenignore") {
+		t.Fatalf("home catch-all: got refusal at %q: %v, want .lumenignore refusal at %q", refused, err, home)
 	}
 }
 
@@ -2647,7 +2669,7 @@ func newExcludedRepo(t *testing.T) string {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}
-	repo := t.TempDir()
+	repo := resolvedTempDir(t)
 	runGit(t, repo, "init")
 	runGit(t, repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init")
 	if err := os.WriteFile(filepath.Join(repo, ".lumenignore"), []byte("**\n"), 0o644); err != nil {
@@ -2706,13 +2728,13 @@ func gitMarkerFixtures(t *testing.T, repo string) map[string]struct {
 			if err := os.Remove(dir); err != nil {
 				t.Fatal(err)
 			}
-			runGit(t, repo, "worktree", "add", "--detach", dir)
+			runGit(t, repo, "-c", "worktree.useRelativePaths=false", "worktree", "add", "--detach", dir)
 		}, true},
 		"linked worktree with relative gitdir": {func(t *testing.T, dir string) {
 			if err := os.Remove(dir); err != nil {
 				t.Fatal(err)
 			}
-			runGit(t, repo, "worktree", "add", "--detach", dir)
+			runGit(t, repo, "-c", "worktree.useRelativePaths=false", "worktree", "add", "--detach", dir)
 			data, err := os.ReadFile(filepath.Join(dir, ".git"))
 			if err != nil {
 				t.Fatal(err)
@@ -2804,7 +2826,7 @@ func TestIndexerCache_GetOrCreate_InvalidGitMarkerBelowExcludedRepo(t *testing.T
 // exclusion. The decision must not depend on in-memory cache state.
 func TestIndexerCache_GetOrCreate_RefusesDescendantOfExcludedParentIndex(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	parent := t.TempDir()
+	parent := resolvedTempDir(t)
 	child := filepath.Join(parent, "child")
 	if err := os.Mkdir(child, 0o755); err != nil {
 		t.Fatal(err)
