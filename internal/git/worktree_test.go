@@ -446,6 +446,22 @@ func TestIsValidGitRoot(t *testing.T) {
 			run(t, nested, "git", "init")
 			return nested
 		}, true},
+		{"invalid commondir", func(t *testing.T) string {
+			dir := t.TempDir()
+			run(t, dir, "git", "init")
+			if err := os.Mkdir(filepath.Join(dir, ".git", "commondir"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		}, false},
+		{"oversized commondir", func(t *testing.T) string {
+			dir := t.TempDir()
+			run(t, dir, "git", "init")
+			if err := os.WriteFile(filepath.Join(dir, ".git", "commondir"), make([]byte, gitFileMaxSize+1), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		}, false},
 		{"linked worktree with absolute gitdir", func(t *testing.T) string { return worktree }, true},
 		{"linked worktree with relative gitdir", func(t *testing.T) string {
 			dir := filepath.Join(filepath.Dir(worktree), "wt-relative")
@@ -484,16 +500,21 @@ func TestIsValidGitRoot(t *testing.T) {
 
 func TestIsValidGitRoot_HEAD(t *testing.T) {
 	tests := []struct {
-		name    string
-		content string
-		link    bool
-		valid   bool
+		name     string
+		content  string
+		link     bool
+		reftable bool
+		valid    bool
 	}{
 		{name: "malformed HEAD", content: "garbage\n"},
 		{name: "invalid symbolic ref", content: "ref: refs/../main\n"},
 		{name: "symbolic ref", content: "ref: refs/heads/main\n", valid: true},
 		{name: "detached SHA-1", content: strings.Repeat("a1", 20) + "\n", valid: true},
 		{name: "detached SHA-256", content: strings.Repeat("b2", 32) + "\n", valid: true},
+		{name: "detached SHA-1 with trailing text", content: strings.Repeat("a1", 20) + " trailing\n", valid: true},
+		{name: "detached SHA-256 with trailing whitespace", content: strings.Repeat("b2", 32) + "\t\r\n", valid: true},
+		{name: "reftable sentinel with files backend", content: "ref: refs/heads/.invalid\n"},
+		{name: "reftable sentinel with reftable layout", content: "ref: refs/heads/.invalid\n", reftable: true, valid: true},
 		{name: "invalid detached ID", content: strings.Repeat("g", 40) + "\n"},
 		{name: "symlink to unborn ref", content: "refs/heads/unborn", link: true, valid: true},
 		{name: "symlink outside refs", content: "../HEAD", link: true},
@@ -504,6 +525,14 @@ func TestIsValidGitRoot_HEAD(t *testing.T) {
 			gitDir := filepath.Join(root, ".git")
 			for _, dir := range []string{"objects", "refs"} {
 				if err := os.MkdirAll(filepath.Join(gitDir, dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.reftable {
+				if err := os.Mkdir(filepath.Join(gitDir, "reftable"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(gitDir, "refs", "heads"), nil, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}

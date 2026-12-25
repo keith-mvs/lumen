@@ -183,13 +183,12 @@ func readGitFile(marker, base string) (string, bool) {
 // hold a valid HEAD, and the common directory (dir itself, or the directory
 // named by dir/commondir for linked worktrees) must hold objects/ and refs/.
 func isGitDir(dir string) bool {
-	if !isValidHEAD(filepath.Join(dir, "HEAD")) {
-		return false
-	}
 	common := dir
-	if data, ok := readSmallFile(filepath.Join(dir, "commondir")); ok {
+	commonFile := filepath.Join(dir, "commondir")
+	if _, err := os.Lstat(commonFile); !os.IsNotExist(err) {
+		data, ok := readSmallFile(commonFile)
 		data = strings.TrimRight(data, "\r\n")
-		if data == "" {
+		if err != nil || !ok || data == "" {
 			return false
 		}
 		if !filepath.IsAbs(data) {
@@ -197,7 +196,8 @@ func isGitDir(dir string) bool {
 		}
 		common = data
 	}
-	return isDir(filepath.Join(common, "objects")) && isDir(filepath.Join(common, "refs"))
+	return isValidHEAD(filepath.Join(dir, "HEAD"), common) &&
+		isDir(filepath.Join(common, "objects")) && isDir(filepath.Join(common, "refs"))
 }
 
 // readSmallFile reads a regular file of at most gitFileMaxSize bytes.
@@ -214,7 +214,7 @@ func readSmallFile(path string) (string, bool) {
 }
 
 // isValidHEAD recognizes the on-disk forms accepted by Git discovery.
-func isValidHEAD(path string) bool {
+func isValidHEAD(path, commonDir string) bool {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return false
@@ -234,15 +234,27 @@ func isValidHEAD(path string) bool {
 		return false
 	}
 	head := strings.TrimRight(data, "\r\n")
+	const whitespace = " \t\v\f\r\n"
 	if ref, ok := strings.CutPrefix(head, "ref:"); ok {
-		return isHEADRef(strings.TrimLeft(ref, " \t\v\f\r\n"))
+		ref = strings.TrimLeft(ref, whitespace)
+		if ref == "refs/heads/.invalid" {
+			// Reftable stores the actual HEAD in its tables and leaves this
+			// sentinel together with a regular refs/heads stub.
+			stub, err := os.Stat(filepath.Join(commonDir, "refs", "heads"))
+			return err == nil && stub.Mode().IsRegular() && isDir(filepath.Join(commonDir, "reftable"))
+		}
+		return isHEADRef(ref)
 	}
 
-	// Detached HEAD files contain a full SHA-1 or SHA-256 object ID.
-	if len(head) != 40 && len(head) != 64 {
+	// Git reads the full SHA-1 or SHA-256 object ID before trailing whitespace.
+	id := head
+	if end := strings.IndexAny(head, whitespace); end >= 0 {
+		id = head[:end]
+	}
+	if len(id) != 40 && len(id) != 64 {
 		return false
 	}
-	_, err = hex.DecodeString(head)
+	_, err = hex.DecodeString(id)
 	return err == nil
 }
 
